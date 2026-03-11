@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ClassTrack — Edge AI Monitor</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg:      #080c14;
+    --surface: #0f1521;
+    --surface2:#151d2e;
+    --border:  #1a2640;
+    --accent:  #3b82f6;
+    --cyan:    #06b6d4;
+    --green:   #22c55e;
+    --red:     #ef4444;
+    --amber:   #f59e0b;
+    --purple:  #8b5cf6;
+    --muted:   #4a5568;
+    --text:    #e2e8f0;
+    --font:    'JetBrains Mono', 'Fira Code', monospace;
+  }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    min-height: 100vh;
+    display: grid;
+    grid-template-columns: 1fr 360px;
+    grid-template-rows: auto 1fr;
+    gap: 0;
+  }
+
+  /* ── Header ── */
+  header {
+    grid-column: 1 / -1;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .logo { display: flex; align-items: center; gap: 12px; }
+  .logo h1 { font-size: 18px; font-weight: 800; letter-spacing: 0.15em; color: #fff; }
+  .logo h1 span { color: var(--accent); }
+  .logo p { font-size: 10px; color: var(--muted); letter-spacing: 0.1em; margin-top: 2px; }
+  .header-right { display: flex; align-items: center; gap: 16px; }
+  .wake-badge {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 20px; padding: 6px 14px; font-size: 11px;
+    transition: all 0.3s;
+  }
+  .wake-badge.active {
+    border-color: var(--cyan);
+    background: rgba(6,182,212,0.08);
+    color: var(--cyan);
+    box-shadow: 0 0 12px rgba(6,182,212,0.2);
+  }
+  .wake-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--muted); transition: all 0.3s;
+  }
+  .wake-badge.active .wake-dot {
+    background: var(--cyan);
+    box-shadow: 0 0 6px var(--cyan);
+    animation: pulse 0.6s infinite alternate;
+  }
+  @keyframes pulse { from { opacity:0.4 } to { opacity:1 } }
+
+  /* ── Main area ── */
+  main {
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow-y: auto;
+  }
+
+  /* ── Sidebar (events) ── */
+  aside {
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .aside-header {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    color: var(--muted);
+    text-transform: uppercase;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .event-count {
+    background: var(--accent);
+    color: #fff;
+    border-radius: 10px;
+    padding: 2px 8px;
+    font-size: 10px;
+    min-width: 20px;
+    text-align: center;
+  }
+  #eventList {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  #eventList::-webkit-scrollbar { width: 4px; }
+  #eventList::-webkit-scrollbar-track { background: transparent; }
+  #eventList::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+  /* ── Event card ── */
+  .event-card {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    animation: slideIn 0.25s ease;
+    position: relative;
+    overflow: hidden;
+  }
+  .event-card::before {
+    content: '';
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 3px;
+    border-radius: 10px 0 0 10px;
+  }
+  @keyframes slideIn {
+    from { opacity:0; transform: translateX(20px); }
+    to   { opacity:1; transform: translateX(0); }
+  }
+  .event-card-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .event-icon { font-size: 16px; line-height: 1; }
+  .event-name {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    flex: 1;
+  }
+  .event-conf {
+    font-size: 9px;
+    color: var(--muted);
+  }
+  .event-phrase {
+    font-size: 10px;
+    color: var(--muted);
+    font-style: italic;
+  }
+  .event-time {
+    font-size: 9px;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+
+  /* ── Toast notification ── */
+  #toast {
+    position: fixed;
+    top: 80px; right: 24px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 20px;
+    width: 320px;
+    z-index: 1000;
+    transform: translateX(380px);
+    transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+  }
+  #toast.show { transform: translateX(0); }
+  .toast-inner { display: flex; align-items: center; gap: 14px; }
+  .toast-icon { font-size: 28px; line-height: 1; }
+  .toast-body {}
+  .toast-title { font-size: 14px; font-weight: 800; margin-bottom: 2px; }
+  .toast-phrase { font-size: 11px; color: var(--muted); font-style: italic; }
+  .toast-bar {
+    height: 3px;
+    border-radius: 2px;
+    margin-top: 10px;
+    animation: shrink 3s linear forwards;
+  }
+  @keyframes shrink { from { width:100% } to { width:0% } }
+
+  /* ── Cards ── */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+  }
+  .card-title {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 14px;
+  }
+
+  /* ── Connection ── */
+  .conn-row { display: flex; gap: 8px; }
+  #wsUrl {
+    flex: 1;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 13px;
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 13px;
+    outline: none;
+  }
+  #wsUrl:focus { border-color: var(--accent); }
+  .btn {
+    padding: 9px 16px; border-radius: 8px; border: none;
+    cursor: pointer; font-family: var(--font); font-size: 11px;
+    font-weight: 700; letter-spacing: 0.06em; white-space: nowrap;
+    transition: all 0.15s;
+  }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover { background: #2563eb; }
+  .btn-danger  { background: var(--red); color: #fff; }
+  .btn-ghost   { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+  .btn-ghost:hover { border-color: var(--accent); color: var(--text); }
+  .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+  .status-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); flex-shrink:0; }
+  .dot.connected  { background:var(--green); box-shadow:0 0 8px var(--green); }
+  .dot.connecting { background:var(--amber); animation:pulse 0.8s infinite alternate; }
+  .dot.error      { background:var(--red); }
+  #statusText { font-size: 11px; color: var(--muted); }
+
+  /* ── Waveform ── */
+  #vizCanvas {
+    width: 100%; height: 90px;
+    border-radius: 8px; background: var(--bg); display: block;
+  }
+  .vol-track { background: var(--bg); border-radius: 4px; height: 6px; margin-top: 10px; overflow: hidden; }
+  #volBar { height:100%; width:0%; background: linear-gradient(90deg,var(--cyan),var(--accent)); border-radius:4px; transition: width 0.08s; }
+
+  /* ── Phrase reference ── */
+  .phrases-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .phrase-chip {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .phrase-chip .chip-icon { font-size: 14px; }
+  .phrase-chip .chip-text { }
+  .phrase-chip .chip-say  { color: var(--muted); font-size: 10px; font-style: italic; }
+
+  /* ── Stats ── */
+  .stats-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .stat-box {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px; text-align: center;
+  }
+  .stat-val { font-size: 20px; font-weight: 800; color: var(--accent); line-height: 1; }
+  .stat-lbl { font-size: 9px; color: var(--muted); letter-spacing: 0.1em; text-transform: uppercase; margin-top: 3px; }
+
+  /* ── Controls ── */
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+  /* ── Phrase trigger legend ── */
+  .legend { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .legend-item {
+    display: flex; align-items: center; gap: 5px;
+    font-size: 10px; color: var(--muted);
+  }
+  .legend-dot { width:7px; height:7px; border-radius:50%; flex-shrink:0; }
+</style>
+</head>
+<body>
+
+<!-- ── Header ── -->
+<header>
+  <div class="logo">
+    <div>
+      <h1>CLASS<span>TRACK</span></h1>
+      <p>EDGE AI — ESP-SR WAKE PHRASE DETECTION</p>
+    </div>
+  </div>
+  <div class="header-right">
+    <div class="wake-badge" id="wakeBadge">
+      <div class="wake-dot"></div>
+      <span id="wakeText">Idle — say "Hi ESP"</span>
+    </div>
+  </div>
+</header>
+
+<!-- ── Toast ── -->
+<div id="toast">
+  <div class="toast-inner">
+    <div class="toast-icon" id="toastIcon">📝</div>
+    <div class="toast-body">
+      <div class="toast-title" id="toastTitle">Note This</div>
+      <div class="toast-phrase" id="toastPhrase">"note this"</div>
+    </div>
+  </div>
+  <div class="toast-bar" id="toastBar" style="background:var(--accent)"></div>
+</div>
+
+<!-- ── Main ── -->
+<main>
+
+  <!-- Connection -->
+  <div class="card">
+    <div class="card-title">Connection</div>
+    <div class="conn-row">
+      <input id="wsUrl" type="text" value="ws://192.168.1.8:8765"
+             placeholder="ws://ESP32_IP:8765" spellcheck="false"/>
+      <button class="btn btn-primary" id="btnConnect">Connect</button>
+      <button class="btn btn-danger"  id="btnDisconnect" disabled>Disconnect</button>
+    </div>
+    <div class="status-row">
+      <div class="dot" id="dot"></div>
+      <span id="statusText">Disconnected</span>
+    </div>
+  </div>
+
+  <!-- Waveform -->
+  <div class="card">
+    <div class="card-title">Live Audio</div>
+    <canvas id="vizCanvas"></canvas>
+    <div class="vol-track"><div id="volBar"></div></div>
+  </div>
+
+  <!-- Playback controls -->
+  <div class="card">
+    <div class="card-title">Playback</div>
+    <div class="controls">
+      <button class="btn btn-primary" id="btnPlay"  disabled>▶ Play</button>
+      <button class="btn btn-ghost"   id="btnMute"  disabled>🔇 Mute</button>
+      <button class="btn btn-ghost"   id="btnSave"  disabled>⬇ Save WAV</button>
+      <button class="btn btn-ghost"   id="btnClearEvents">🗑 Clear Events</button>
+      <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)">
+        Vol
+        <input type="range" id="volSlider" min="0" max="200" value="100"
+               style="width:70px;accent-color:var(--accent)">
+        <span id="volPct">100%</span>
+      </label>
+    </div>
+  </div>
+
+  <!-- Stats -->
+  <div class="card">
+    <div class="card-title">Stats</div>
+    <div class="stats-row">
+      <div class="stat-box"><div class="stat-val" id="sChunks">0</div><div class="stat-lbl">Chunks</div></div>
+      <div class="stat-box"><div class="stat-val" id="sDuration">0s</div><div class="stat-lbl">Recorded</div></div>
+      <div class="stat-box"><div class="stat-val" id="sEvents">0</div><div class="stat-lbl">Events</div></div>
+      <div class="stat-box"><div class="stat-val" id="sDropped">0</div><div class="stat-lbl">Errors</div></div>
+    </div>
+    <div class="legend" id="legend" style="margin-top:12px"></div>
+  </div>
+
+  <!-- Phrase reference -->
+  <div class="card">
+    <div class="card-title">Registered Phrases — say "Hi ESP" first, then:</div>
+    <div class="phrases-grid">
+      <div class="phrase-chip">
+        <span class="chip-icon">📝</span>
+        <div><div class="chip-text">Flag Note</div>
+        <div class="chip-say">"note this" / "note that"</div></div>
+      </div>
+      <div class="phrase-chip">
+        <span class="chip-icon">⭐</span>
+        <div><div class="chip-text">Important</div>
+        <div class="chip-say">"important" / "this is important"</div></div>
+      </div>
+      <div class="phrase-chip">
+        <span class="chip-icon">📋</span>
+        <div><div class="chip-text">Exam Content</div>
+        <div class="chip-say">"this is for exam" / "exam question"</div></div>
+      </div>
+      <div class="phrase-chip">
+        <span class="chip-icon">📷</span>
+        <div><div class="chip-text">Take Photo</div>
+        <div class="chip-say">"take a photo" / "diagram"</div></div>
+      </div>
+      <div class="phrase-chip">
+        <span class="chip-icon">▶</span>
+        <div><div class="chip-text">Start Session</div>
+        <div class="chip-say">"start recording"</div></div>
+      </div>
+      <div class="phrase-chip">
+        <span class="chip-icon">⏹</span>
+        <div><div class="chip-text">Stop Session</div>
+        <div class="chip-say">"stop recording"</div></div>
+      </div>
+    </div>
+  </div>
+
+</main>
+
+<!-- ── Sidebar: Events ── -->
+<aside>
+  <div class="aside-header">
+    <span>Detected Events</span>
+    <span class="event-count" id="eventCountBadge">0</span>
+  </div>
+  <div id="eventList">
+    <div style="padding:20px;text-align:center;color:var(--muted);font-size:11px;line-height:1.8">
+      No events yet.<br>
+      Say <span style="color:var(--cyan)">"Hi ESP"</span><br>
+      then a command phrase.
+    </div>
+  </div>
+</aside>
+
+<script>
+// ── State ──────────────────────────────────────────────────────
+let ws           = null;
+let audioCtx     = null;
+let gainNode     = null;
+let analyser     = null;
+let nextPlayTime = 0;
+let playing      = false;
+let muted        = false;
+let chunkCount   = 0;
+let decodeErrors = 0;
+let recordedDur  = 0;
+let recordedPCM  = [];
+let eventCount   = 0;
+let bufferedChunks = 0;
+const PREBUFFER  = 3;
+let toastTimer   = null;
+
+// Event config
+const EVT = {
+  note:      { icon:'📝', color:'#3b82f6', label:'Note This'    },
+  important: { icon:'⭐', color:'#f59e0b', label:'Important'    },
+  exam:      { icon:'📋', color:'#ef4444', label:'Exam Content' },
+  camera:    { icon:'📷', color:'#8b5cf6', label:'Take Photo'   },
+  start:     { icon:'▶',  color:'#22c55e', label:'Start'        },
+  stop:      { icon:'⏹',  color:'#64748b', label:'Stop'         },
+  wake:      { icon:'🎙', color:'#06b6d4', label:'Wake Word'    },
+};
+
+// ── Helpers ────────────────────────────────────────────────────
+function setStatus(state, msg) {
+  document.getElementById('dot').className = 'dot ' + state;
+  const el = document.getElementById('statusText');
+  el.textContent = msg;
+  el.style.color = state==='connected' ? '#22c55e'
+                 : state==='error'     ? '#ef4444'
+                 : state==='connecting'? '#f59e0b' : '#4a5568';
+}
+
+function setWakeBadge(active, msg) {
+  const b = document.getElementById('wakeBadge');
+  b.className = 'wake-badge' + (active ? ' active' : '');
+  document.getElementById('wakeText').textContent = msg;
+}
+
+function fmtTime(ms) {
+  const d = new Date(ms);
+  return d.toTimeString().slice(0,8);
+}
+
+function fmtDur(sec) {
+  return sec >= 60
+    ? Math.floor(sec/60) + 'm ' + Math.floor(sec%60) + 's'
+    : Math.floor(sec) + 's';
+}
+
+// ── Show toast notification ────────────────────────────────────
+function showToast(evtType, phrase) {
+  const cfg = EVT[evtType] || EVT.note;
+  document.getElementById('toastIcon').textContent  = cfg.icon;
+  document.getElementById('toastTitle').textContent = cfg.label;
+  document.getElementById('toastPhrase').textContent = '"' + phrase + '"';
+  document.getElementById('toastTitle').style.color  = cfg.color;
+
+  const bar = document.getElementById('toastBar');
+  bar.style.background = cfg.color;
+  bar.style.animation  = 'none';
+  bar.offsetHeight;  // reflow
+  bar.style.animation  = 'shrink 3s linear forwards';
+
+  const toast = document.getElementById('toast');
+  toast.style.borderColor = cfg.color + '60';
+  toast.classList.add('show');
+
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), 3200);
+}
+
+// ── Add event card to sidebar ──────────────────────────────────
+function addEventCard(data) {
+  const cfg = EVT[data.event] || EVT.note;
+  eventCount++;
+  document.getElementById('eventCountBadge').textContent = eventCount;
+  document.getElementById('sEvents').textContent = eventCount;
+
+  // Remove placeholder
+  const list = document.getElementById('eventList');
+  const placeholder = list.querySelector('div[style]');
+  if (placeholder) placeholder.remove();
+
+  const card = document.createElement('div');
+  card.className = 'event-card';
+  card.style.setProperty('--ev-color', cfg.color);
+  card.querySelector
+  card.innerHTML = `
+    <style>.event-card::before { background: ${cfg.color} }</style>
+    <div class="event-card-top">
+      <span class="event-icon">${cfg.icon}</span>
+      <span class="event-name" style="color:${cfg.color}">${cfg.label}</span>
+      <span class="event-conf">${Math.round((data.confidence||0)*100)}%</span>
+    </div>
+    <div class="event-phrase">"${data.phrase}"</div>
+    <div class="event-time">${fmtTime(data.timestampMs || Date.now())} · ${fmtDur(recordedDur)}</div>
+  `;
+  list.insertBefore(card, list.firstChild);
+
+  // Show toast
+  showToast(data.event, data.phrase);
+
+  // Wake badge: reset after non-wake event
+  if (data.event !== 'wake') {
+    setWakeBadge(false, 'Idle — say "Hi ESP"');
+  }
+}
+
+// ── AudioContext ───────────────────────────────────────────────
+function initAudio() {
+  if (audioCtx) return;
+  audioCtx  = new (window.AudioContext || window.webkitAudioContext)();
+  gainNode  = audioCtx.createGain();
+  gainNode.gain.value = 1.0;
+  analyser  = audioCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  gainNode.connect(analyser);
+  analyser.connect(audioCtx.destination);
+  drawWaveform();
+}
+
+// ── Connect ────────────────────────────────────────────────────
+function connect() {
+  const url = document.getElementById('wsUrl').value.trim();
+  if (!url) return;
+  initAudio();
+  setStatus('connecting', 'Connecting…');
+
+  ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    setStatus('connected', 'Connected — ESP-SR active');
+    ['btnConnect'].forEach(id => document.getElementById(id).disabled = true);
+    ['btnDisconnect','btnPlay','btnMute','btnSave'].forEach(id =>
+      document.getElementById(id).disabled = false);
+    nextPlayTime   = audioCtx.currentTime + 0.3;
+    bufferedChunks = 0; chunkCount = 0; recordedDur = 0; recordedPCM = [];
+  };
+
+  ws.onclose = (e) => {
+    setStatus('', 'Disconnected');
+    document.getElementById('btnConnect').disabled    = false;
+    document.getElementById('btnDisconnect').disabled = true;
+    playing = false;
+    setWakeBadge(false, 'Idle — say "Hi ESP"');
+  };
+
+  ws.onerror = () => setStatus('error', 'Connection error');
+
+  ws.onmessage = async (evt) => {
+
+    // ── Text: JSON event or format descriptor ─────────────────
+    if (typeof evt.data === 'string') {
+      try {
+        const msg = JSON.parse(evt.data);
+
+        if (msg.type === 'format') {
+          // Format descriptor from ESP32
+          return;
+        }
+
+        if (msg.type === 'event') {
+          if (msg.event === 'wake') {
+            // Wake word — activate listening badge
+            setWakeBadge(true, 'Listening for command…');
+            addEventCard(msg);
+          } else {
+            addEventCard(msg);
+          }
+          return;
+        }
+      } catch(e) {}
+      return;
+    }
+
+    // ── Binary: WAV audio chunk ───────────────────────────────
+    const wavBuf = evt.data;
+    chunkCount++;
+    if (recordedPCM.length < 3000) recordedPCM.push(wavBuf.slice(44));
+    document.getElementById('sChunks').textContent  = chunkCount;
+    document.getElementById('sDropped').textContent = decodeErrors;
+
+    let decoded;
+    try {
+      decoded = await audioCtx.decodeAudioData(wavBuf.slice(0));
+    } catch(e) {
+      decodeErrors++;
+      document.getElementById('sDropped').textContent = decodeErrors;
+      return;
+    }
+
+    recordedDur += decoded.duration;
+    document.getElementById('sDuration').textContent = fmtDur(recordedDur);
+
+    bufferedChunks++;
+    if (!playing && bufferedChunks >= PREBUFFER) {
+      playing = true;
+      nextPlayTime = audioCtx.currentTime + 0.05;
+    }
+
+    if (playing) {
+      const src = audioCtx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(gainNode);
+      if (nextPlayTime < audioCtx.currentTime) {
+        if (audioCtx.currentTime - nextPlayTime > 0.5)
+          nextPlayTime = audioCtx.currentTime + 0.02;
+      }
+      src.start(nextPlayTime);
+      nextPlayTime += decoded.duration;
+    }
+  };
+}
+
+function disconnect() { if (ws) ws.close(); ws = null; }
+
+// ── Save WAV ───────────────────────────────────────────────────
+function saveWav() {
+  if (!recordedPCM.length) return;
+  const totalPCM = recordedPCM.reduce((s,b)=>s+b.byteLength, 0);
+  const out = new Uint8Array(44 + totalPCM);
+  function w32(p,v){out[p]=v&0xFF;out[p+1]=(v>>8)&0xFF;out[p+2]=(v>>16)&0xFF;out[p+3]=(v>>24)&0xFF;}
+  function w16(p,v){out[p]=v&0xFF;out[p+1]=(v>>8)&0xFF;}
+  out.set([82,73,70,70]); w32(4,36+totalPCM); out.set([87,65,86,69],8);
+  out.set([102,109,116,32],12); w32(16,16); w16(20,1); w16(22,1);
+  w32(24,16000); w32(28,32000); w16(32,2); w16(34,16);
+  out.set([100,97,116,97],36); w32(40,totalPCM);
+  let off=44; for(const c of recordedPCM){out.set(new Uint8Array(c),off);off+=c.byteLength;}
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([out],{type:'audio/wav'}));
+  a.download=`classtrack_${new Date().toISOString().slice(0,19).replace(/:/g,'-')}.wav`;
+  a.click();
+}
+
+// ── Waveform ───────────────────────────────────────────────────
+function drawWaveform() {
+  const canvas = document.getElementById('vizCanvas');
+  const ctx2   = canvas.getContext('2d');
+  function resize() {
+    canvas.width  = canvas.offsetWidth  * devicePixelRatio;
+    canvas.height = canvas.offsetHeight * devicePixelRatio;
+    ctx2.scale(devicePixelRatio, devicePixelRatio);
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  const W = () => canvas.offsetWidth, H = () => canvas.offsetHeight;
+
+  function draw() {
+    requestAnimationFrame(draw);
+    ctx2.fillStyle = '#080c14';
+    ctx2.fillRect(0, 0, W(), H());
+
+    if (!analyser) {
+      ctx2.strokeStyle = '#1a2640'; ctx2.lineWidth = 1;
+      ctx2.beginPath(); ctx2.moveTo(0,H()/2); ctx2.lineTo(W(),H()/2); ctx2.stroke();
+      return;
+    }
+
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteTimeDomainData(data);
+
+    const grad = ctx2.createLinearGradient(0,0,W(),0);
+    grad.addColorStop(0,   '#06b6d4');
+    grad.addColorStop(0.5, '#3b82f6');
+    grad.addColorStop(1,   '#8b5cf6');
+    ctx2.strokeStyle = grad;
+    ctx2.lineWidth = 1.5;
+    ctx2.beginPath();
+    const sw = W() / data.length;
+    let x = 0;
+    for (let i=0; i<data.length; i++) {
+      const y = (data[i]/128.0) * H() / 2;
+      i===0 ? ctx2.moveTo(x,y) : ctx2.lineTo(x,y);
+      x += sw;
+    }
+    ctx2.stroke();
+
+    // Volume bar
+    let sum=0;
+    for(let i=0;i<data.length;i++) sum+=Math.pow((data[i]-128)/128,2);
+    document.getElementById('volBar').style.width =
+      Math.min(100, Math.sqrt(sum/data.length)*400)+'%';
+  }
+  draw();
+}
+
+// ── Volume ─────────────────────────────────────────────────────
+document.getElementById('volSlider').addEventListener('input', function() {
+  if (gainNode) gainNode.gain.value = this.value / 100;
+  document.getElementById('volPct').textContent = this.value + '%';
+});
+document.getElementById('btnMute').addEventListener('click', function() {
+  muted = !muted;
+  if (gainNode) gainNode.gain.value = muted ? 0 : document.getElementById('volSlider').value/100;
+  this.textContent = muted ? '🔊 Unmute' : '🔇 Mute';
+});
+document.getElementById('btnPlay').addEventListener('click', () => {
+  if (audioCtx?.state === 'suspended') audioCtx.resume();
+  playing = true;
+});
+document.getElementById('btnConnect').addEventListener('click', connect);
+document.getElementById('btnDisconnect').addEventListener('click', disconnect);
+document.getElementById('btnSave').addEventListener('click', saveWav);
+document.getElementById('btnClearEvents').addEventListener('click', () => {
+  document.getElementById('eventList').innerHTML =
+    '<div style="padding:20px;text-align:center;color:var(--muted);font-size:11px">Events cleared</div>';
+  eventCount = 0;
+  document.getElementById('eventCountBadge').textContent = '0';
+  document.getElementById('sEvents').textContent = '0';
+});
+
+// Auto-fill IP from URL hash
+if (window.location.hash) {
+  document.getElementById('wsUrl').value = `ws://${window.location.hash.slice(1)}:8765`;
+}
+
+drawWaveform();
+</script>
+</body>
+</html>

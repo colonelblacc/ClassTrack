@@ -1,0 +1,1018 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ClassTrack — Mission Control</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg:       #060810;
+    --bg2:      #0a0e1a;
+    --bg3:      #0f1526;
+    --border:   #1a2440;
+    --border2:  #243054;
+    --blue:     #2563eb;
+    --cyan:     #06b6d4;
+    --green:    #10b981;
+    --amber:    #f59e0b;
+    --red:      #ef4444;
+    --purple:   #7c3aed;
+    --text:     #e2e8f0;
+    --muted:    #475569;
+    --mono:     'Space Mono', monospace;
+    --sans:     'DM Sans', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    height: 100vh;
+    overflow: hidden;
+    display: grid;
+    grid-template-rows: 52px 1fr;
+    grid-template-columns: 1fr;
+  }
+
+  /* ── Scanline overlay ── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,0,0,0.03) 2px,
+      rgba(0,0,0,0.03) 4px
+    );
+    pointer-events: none;
+    z-index: 9999;
+  }
+
+  /* ══════════════════════════════════════════
+     TOPBAR
+  ══════════════════════════════════════════ */
+  .topbar {
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    padding: 0 20px;
+    gap: 24px;
+    position: relative;
+  }
+
+  .logo {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.2em;
+    color: #fff;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .logo-mark {
+    width: 28px; height: 28px;
+    background: var(--blue);
+    border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px;
+  }
+  .logo span { color: var(--cyan); }
+
+  .topbar-divider { width: 1px; height: 24px; background: var(--border); }
+
+  .session-pill {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--muted);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .session-pill b { color: var(--cyan); font-size: 11px; }
+
+  .topbar-right {
+    margin-left: auto;
+    display: flex; align-items: center; gap: 12px;
+  }
+
+  .status-indicator {
+    display: flex; align-items: center; gap: 6px;
+    font-family: var(--mono); font-size: 10px;
+    padding: 5px 12px;
+    border-radius: 20px;
+    border: 1px solid var(--border);
+    background: var(--bg3);
+    transition: all 0.3s;
+  }
+  .status-indicator.live {
+    border-color: var(--green);
+    color: var(--green);
+    background: rgba(16,185,129,0.06);
+  }
+  .status-indicator.idle { color: var(--muted); }
+  .status-indicator.error {
+    border-color: var(--red);
+    color: var(--red);
+  }
+  .blink-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: currentColor;
+  }
+  .status-indicator.live .blink-dot {
+    animation: blink 1.2s ease-in-out infinite;
+  }
+  @keyframes blink {
+    0%,100% { opacity: 1; } 50% { opacity: 0.2; }
+  }
+
+  .clock {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    min-width: 60px;
+    text-align: right;
+  }
+
+  /* ══════════════════════════════════════════
+     MAIN GRID
+  ══════════════════════════════════════════ */
+  .grid {
+    display: grid;
+    grid-template-columns: 260px 1fr 300px;
+    grid-template-rows: 1fr;
+    gap: 0;
+    overflow: hidden;
+  }
+
+  /* ══════════════════════════════════════════
+     LEFT PANEL — Stats + Controls
+  ══════════════════════════════════════════ */
+  .left-panel {
+    background: var(--bg2);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .left-panel::-webkit-scrollbar { width: 3px; }
+  .left-panel::-webkit-scrollbar-thumb { background: var(--border2); }
+
+  .panel-section {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .panel-label {
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.15em;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-bottom: 12px;
+  }
+
+  /* Stat rows */
+  .stat-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 0;
+    border-bottom: 1px solid rgba(26,36,64,0.5);
+  }
+  .stat-row:last-child { border-bottom: none; }
+  .stat-key {
+    font-size: 11px; color: var(--muted);
+    font-family: var(--mono);
+  }
+  .stat-val {
+    font-size: 12px; font-weight: 600;
+    font-family: var(--mono);
+    color: var(--cyan);
+  }
+  .stat-val.green { color: var(--green); }
+  .stat-val.amber { color: var(--amber); }
+  .stat-val.red   { color: var(--red);   }
+
+  /* Big metric */
+  .big-metric {
+    text-align: center;
+    padding: 12px 0;
+  }
+  .big-metric-val {
+    font-family: var(--mono);
+    font-size: 36px;
+    font-weight: 700;
+    color: #fff;
+    line-height: 1;
+  }
+  .big-metric-val span { color: var(--cyan); font-size: 20px; }
+  .big-metric-lbl {
+    font-size: 10px;
+    color: var(--muted);
+    margin-top: 4px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  /* Progress bar */
+  .prog-row {
+    display: flex; align-items: center; gap: 8px; margin: 6px 0;
+  }
+  .prog-lbl { font-size: 10px; color: var(--muted); width: 80px; flex-shrink: 0; }
+  .prog-track {
+    flex: 1; height: 4px; background: var(--bg3);
+    border-radius: 2px; overflow: hidden;
+  }
+  .prog-fill {
+    height: 100%; border-radius: 2px;
+    background: var(--cyan);
+    transition: width 0.5s ease;
+  }
+  .prog-val {
+    font-family: var(--mono); font-size: 9px;
+    color: var(--muted); width: 36px; text-align: right;
+  }
+
+  /* Buttons */
+  .btn-row { display: flex; gap: 8px; margin-top: 4px; }
+  .btn {
+    flex: 1; padding: 9px; border-radius: 8px;
+    border: 1px solid var(--border2);
+    background: var(--bg3);
+    color: var(--text); font-family: var(--sans);
+    font-size: 11px; font-weight: 600;
+    cursor: pointer; transition: all 0.15s;
+    text-align: center;
+  }
+  .btn:hover { border-color: var(--cyan); color: var(--cyan); }
+  .btn.primary {
+    background: var(--blue); border-color: var(--blue); color: #fff;
+  }
+  .btn.primary:hover { background: #1d4ed8; }
+  .btn.danger {
+    background: transparent; border-color: var(--red); color: var(--red);
+  }
+  .btn.danger:hover { background: rgba(239,68,68,0.1); }
+  .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  /* Pipeline status */
+  .pipeline {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .pipe-step {
+    display: flex; align-items: center; gap: 10px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: var(--bg3);
+    border: 1px solid var(--border);
+    transition: all 0.3s;
+  }
+  .pipe-step.active { border-color: var(--green); }
+  .pipe-step.mock   { border-color: var(--amber); }
+  .pipe-step.error  { border-color: var(--red); }
+  .pipe-icon { font-size: 14px; }
+  .pipe-name { font-size: 11px; flex: 1; }
+  .pipe-badge {
+    font-family: var(--mono);
+    font-size: 8px; padding: 2px 6px;
+    border-radius: 10px; font-weight: 700;
+    letter-spacing: 0.05em;
+  }
+  .pipe-step.active .pipe-badge { background: rgba(16,185,129,0.15); color: var(--green); }
+  .pipe-step.mock   .pipe-badge { background: rgba(245,158,11,0.15); color: var(--amber); }
+  .pipe-step.error  .pipe-badge { background: rgba(239,68,68,0.15);  color: var(--red); }
+  .pipe-step.idle   .pipe-badge { background: rgba(71,85,105,0.2);   color: var(--muted); }
+
+  /* ══════════════════════════════════════════
+     CENTRE PANEL — Transcript
+  ══════════════════════════════════════════ */
+  .centre-panel {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  .centre-header {
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 12px;
+    background: var(--bg2);
+    flex-shrink: 0;
+  }
+  .centre-title {
+    font-family: var(--mono);
+    font-size: 10px; font-weight: 700;
+    letter-spacing: 0.15em;
+    color: var(--muted);
+    text-transform: uppercase;
+    flex: 1;
+  }
+  .tab-row { display: flex; gap: 2px; }
+  .tab {
+    padding: 5px 14px; border-radius: 6px;
+    font-size: 11px; font-weight: 500;
+    cursor: pointer; color: var(--muted);
+    transition: all 0.15s;
+    border: 1px solid transparent;
+  }
+  .tab.active {
+    background: var(--bg3);
+    border-color: var(--border2);
+    color: var(--text);
+  }
+  .tab:hover:not(.active) { color: var(--text); }
+
+  /* Transcript area */
+  .transcript-area {
+    flex: 1; overflow-y: auto; padding: 20px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .transcript-area::-webkit-scrollbar { width: 4px; }
+  .transcript-area::-webkit-scrollbar-thumb { background: var(--border2); }
+
+  .transcript-seg {
+    display: flex; gap: 14px;
+    animation: fadeUp 0.3s ease;
+  }
+  @keyframes fadeUp {
+    from { opacity:0; transform:translateY(8px); }
+    to   { opacity:1; transform:translateY(0); }
+  }
+  .seg-time {
+    font-family: var(--mono);
+    font-size: 9px; color: var(--muted);
+    padding-top: 3px; flex-shrink: 0;
+    width: 48px; text-align: right;
+  }
+  .seg-text {
+    font-size: 13px; line-height: 1.7;
+    color: var(--text); flex: 1;
+    border-left: 2px solid var(--border);
+    padding-left: 12px;
+  }
+  .seg-text.flagged { border-left-color: var(--amber); }
+  .seg-text.exam    { border-left-color: var(--red); }
+
+  .transcript-placeholder {
+    text-align: center; padding: 60px 20px;
+    color: var(--muted); font-size: 13px; line-height: 2;
+  }
+  .transcript-placeholder .big {
+    font-family: var(--mono); font-size: 32px;
+    color: var(--border2); margin-bottom: 16px;
+  }
+
+  /* Summary cards */
+  .summary-area {
+    flex: 1; overflow-y: auto; padding: 16px;
+    display: none; flex-direction: column; gap: 12px;
+  }
+  .summary-area.visible { display: flex; }
+  .summary-card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    animation: fadeUp 0.3s ease;
+  }
+  .summary-card-header {
+    padding: 12px 16px;
+    background: var(--bg3);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px;
+  }
+  .summary-time {
+    font-family: var(--mono); font-size: 9px;
+    color: var(--muted);
+  }
+  .summary-topic {
+    font-size: 13px; font-weight: 600; flex: 1;
+  }
+  .summary-body { padding: 14px 16px; }
+  .summary-section-lbl {
+    font-family: var(--mono); font-size: 9px;
+    color: var(--muted); text-transform: uppercase;
+    letter-spacing: 0.1em; margin-bottom: 6px; margin-top: 10px;
+  }
+  .summary-section-lbl:first-child { margin-top: 0; }
+  .kp-item {
+    font-size: 12px; line-height: 1.6; color: var(--text);
+    padding: 3px 0 3px 14px;
+    position: relative;
+  }
+  .kp-item::before {
+    content: '▸'; position: absolute; left: 0;
+    color: var(--cyan); font-size: 10px;
+  }
+  .exam-item {
+    font-size: 12px; line-height: 1.6;
+    color: var(--amber); padding: 3px 0 3px 14px;
+    position: relative;
+  }
+  .exam-item::before {
+    content: '★'; position: absolute; left: 0;
+    color: var(--amber); font-size: 10px;
+  }
+
+  /* ══════════════════════════════════════════
+     RIGHT PANEL — Events
+  ══════════════════════════════════════════ */
+  .right-panel {
+    background: var(--bg2);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .right-header {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 8px;
+    flex-shrink: 0;
+  }
+  .right-title {
+    font-family: var(--mono); font-size: 10px;
+    font-weight: 700; letter-spacing: 0.15em;
+    color: var(--muted); text-transform: uppercase; flex: 1;
+  }
+  .event-badge-count {
+    background: var(--blue); color: #fff;
+    border-radius: 10px; padding: 2px 8px;
+    font-family: var(--mono); font-size: 10px;
+    min-width: 22px; text-align: center;
+  }
+
+  .event-list {
+    flex: 1; overflow-y: auto; padding: 8px;
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .event-list::-webkit-scrollbar { width: 3px; }
+  .event-list::-webkit-scrollbar-thumb { background: var(--border2); }
+
+  .event-card {
+    background: var(--bg3);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    position: relative;
+    overflow: hidden;
+    animation: slideLeft 0.25s ease;
+    cursor: default;
+    transition: border-color 0.2s;
+  }
+  .event-card:hover { border-color: var(--border2); }
+  @keyframes slideLeft {
+    from { opacity:0; transform:translateX(16px); }
+    to   { opacity:1; transform:translateX(0); }
+  }
+  .event-card-accent {
+    position: absolute; left: 0; top: 0; bottom: 0;
+    width: 3px; border-radius: 10px 0 0 10px;
+  }
+  .event-card-top {
+    display: flex; align-items: center; gap: 8px;
+    padding-left: 8px;
+  }
+  .ev-icon  { font-size: 15px; }
+  .ev-type  { font-size: 11px; font-weight: 600; flex: 1; }
+  .ev-conf  { font-family: var(--mono); font-size: 9px; color: var(--muted); }
+  .ev-phrase {
+    font-size: 10px; color: var(--muted);
+    font-style: italic; padding-left: 8px; margin-top: 3px;
+  }
+  .ev-time {
+    font-family: var(--mono); font-size: 9px;
+    color: var(--muted); padding-left: 8px; margin-top: 2px;
+  }
+
+  /* Empty state */
+  .empty-events {
+    padding: 32px 16px; text-align: center;
+    color: var(--muted); font-size: 11px; line-height: 2;
+  }
+  .empty-events .icon { font-size: 28px; margin-bottom: 8px; }
+
+  /* ── Toast ── */
+  #toast {
+    position: fixed; bottom: 24px; left: 50%;
+    transform: translateX(-50%) translateY(100px);
+    background: var(--bg3);
+    border: 1px solid var(--border2);
+    border-radius: 12px;
+    padding: 12px 20px;
+    display: flex; align-items: center; gap: 12px;
+    z-index: 10000;
+    transition: transform 0.4s cubic-bezier(0.34,1.56,0.64,1);
+    box-shadow: 0 8px 40px rgba(0,0,0,0.5);
+    min-width: 280px;
+  }
+  #toast.show { transform: translateX(-50%) translateY(0); }
+  .toast-icon { font-size: 22px; }
+  .toast-text { flex: 1; }
+  .toast-title { font-size: 13px; font-weight: 600; }
+  .toast-sub   { font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .toast-prog  {
+    position: absolute; bottom: 0; left: 0;
+    height: 2px; border-radius: 0 0 12px 12px;
+    animation: toastProg 3s linear forwards;
+  }
+  @keyframes toastProg { from{width:100%} to{width:0%} }
+</style>
+</head>
+<body>
+
+<!-- ── Topbar ── -->
+<div class="topbar">
+  <div class="logo">
+    <div class="logo-mark">🎙</div>
+    CLASS<span>TRACK</span>
+  </div>
+  <div class="topbar-divider"></div>
+  <div class="session-pill">
+    SESSION &nbsp;<b id="topSessionId">——</b>
+  </div>
+  <div class="topbar-divider"></div>
+  <div class="session-pill">
+    DURATION &nbsp;<b id="topDuration">00:00</b>
+  </div>
+  <div class="topbar-right">
+    <div class="status-indicator idle" id="esp32Status">
+      <div class="blink-dot"></div>
+      <span id="esp32StatusText">ESP32 Waiting</span>
+    </div>
+    <div class="status-indicator idle" id="sttStatus">
+      <div class="blink-dot"></div>
+      <span>STT</span>
+    </div>
+    <div class="clock" id="clock">00:00:00</div>
+  </div>
+</div>
+
+<!-- ── Main Grid ── -->
+<div class="grid">
+
+  <!-- ── LEFT PANEL ── -->
+  <div class="left-panel">
+
+    <!-- Session stats -->
+    <div class="panel-section">
+      <div class="panel-label">Session</div>
+      <div class="big-metric">
+        <div class="big-metric-val" id="audioTime">0<span>s</span></div>
+        <div class="big-metric-lbl">Audio Recorded</div>
+      </div>
+      <div class="stat-row">
+        <span class="stat-key">session_id</span>
+        <span class="stat-val" id="sessionId">——</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-key">chunks_rx</span>
+        <span class="stat-val" id="chunksRx">0</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-key">transcript</span>
+        <span class="stat-val" id="transcriptLen">0 chars</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-key">segments</span>
+        <span class="stat-val" id="segments">0</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-key">events</span>
+        <span class="stat-val" id="eventsCount">0</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-key">images</span>
+        <span class="stat-val" id="imagesCount">0</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-key">summaries</span>
+        <span class="stat-val" id="summariesCount">0</span>
+      </div>
+    </div>
+
+    <!-- Pipeline -->
+    <div class="panel-section">
+      <div class="panel-label">Pipeline</div>
+      <div class="pipeline">
+        <div class="pipe-step idle" id="pipe-esp32">
+          <span class="pipe-icon">📡</span>
+          <span class="pipe-name">ESP32 Audio</span>
+          <span class="pipe-badge">IDLE</span>
+        </div>
+        <div class="pipe-step mock" id="pipe-stt">
+          <span class="pipe-icon">🎙</span>
+          <span class="pipe-name">Speech-to-Text</span>
+          <span class="pipe-badge">MOCK</span>
+        </div>
+        <div class="pipe-step mock" id="pipe-gemini">
+          <span class="pipe-icon">✨</span>
+          <span class="pipe-name">Gemini AI</span>
+          <span class="pipe-badge">MOCK</span>
+        </div>
+        <div class="pipe-step mock" id="pipe-drive">
+          <span class="pipe-icon">☁️</span>
+          <span class="pipe-name">Google Drive</span>
+          <span class="pipe-badge">MOCK</span>
+        </div>
+        <div class="pipe-step idle" id="pipe-pdf">
+          <span class="pipe-icon">📄</span>
+          <span class="pipe-name">Cornell PDF</span>
+          <span class="pipe-badge">IDLE</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="panel-section">
+      <div class="panel-label">Controls</div>
+      <div class="btn-row">
+        <button class="btn primary" onclick="endSession()">⏹ End Session</button>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn" onclick="refreshStatus()">↻ Refresh</button>
+        <button class="btn" onclick="listOutputs()">📁 Outputs</button>
+      </div>
+    </div>
+
+    <!-- Next summary countdown -->
+    <div class="panel-section">
+      <div class="panel-label">Next Summary</div>
+      <div class="prog-row">
+        <span class="prog-lbl">Gemini 5min</span>
+        <div class="prog-track">
+          <div class="prog-fill" id="summaryProg" style="width:0%"></div>
+        </div>
+        <span class="prog-val" id="summaryCountdown">5:00</span>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ── CENTRE PANEL ── -->
+  <div class="centre-panel">
+
+    <div class="centre-header">
+      <span class="centre-title">Live Feed</span>
+      <div class="tab-row">
+        <div class="tab active" onclick="switchTab('transcript', this)">Transcript</div>
+        <div class="tab" onclick="switchTab('summary', this)">Summaries</div>
+      </div>
+    </div>
+
+    <!-- Transcript -->
+    <div class="transcript-area" id="transcriptArea">
+      <div class="transcript-placeholder" id="transcriptPlaceholder">
+        <div class="big">◉</div>
+        Waiting for ESP32 connection...<br>
+        <span style="font-family:'Space Mono',monospace;font-size:11px;color:#2563eb">
+          ws://localhost:8765
+        </span><br>
+        Audio will transcribe here in real time.
+      </div>
+    </div>
+
+    <!-- Summaries -->
+    <div class="summary-area" id="summaryArea"></div>
+
+  </div>
+
+  <!-- ── RIGHT PANEL ── -->
+  <div class="right-panel">
+    <div class="right-header">
+      <span class="right-title">Edge AI Events</span>
+      <span class="event-badge-count" id="eventBadge">0</span>
+    </div>
+    <div class="event-list" id="eventList">
+      <div class="empty-events">
+        <div class="icon">🎙</div>
+        No events yet.<br>
+        Say <b style="color:#06b6d4">"Hi ESP"</b><br>
+        then a command.
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- Toast -->
+<div id="toast">
+  <div class="toast-icon" id="toastIcon">📝</div>
+  <div class="toast-text">
+    <div class="toast-title" id="toastTitle"></div>
+    <div class="toast-sub"   id="toastSub"></div>
+  </div>
+  <div class="toast-prog" id="toastProg"></div>
+</div>
+
+<script>
+// ── Config ──────────────────────────────────────────────────────
+const API = 'http://localhost:8000';
+let pollTimer    = null;
+let clockTimer   = null;
+let summaryTimer = null;
+let lastTranscriptLen = 0;
+let lastSegCount      = 0;
+let eventCount        = 0;
+let sessionStartTime  = null;
+let summaryInterval   = 300;  // 5 min in seconds
+let summaryElapsed    = 0;
+let toastTimeout      = null;
+let activeTab         = 'transcript';
+
+// Event config
+const EVT_CFG = {
+  note:      { icon:'📝', color:'#2563eb', label:'Note Flagged'   },
+  important: { icon:'⭐', color:'#f59e0b', label:'Important'      },
+  exam:      { icon:'📋', color:'#ef4444', label:'Exam Content'   },
+  camera:    { icon:'📷', color:'#7c3aed', label:'Photo Captured' },
+  start:     { icon:'▶',  color:'#10b981', label:'Session Start'  },
+  stop:      { icon:'⏹',  color:'#475569', label:'Session Stop'   },
+  wake:      { icon:'🎙', color:'#06b6d4', label:'Wake Word'      },
+};
+
+// ── Clock ───────────────────────────────────────────────────────
+function updateClock() {
+  document.getElementById('clock').textContent =
+    new Date().toTimeString().slice(0,8);
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+// ── Duration ────────────────────────────────────────────────────
+function fmtDuration(sec) {
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+}
+
+// ── Tab switching ───────────────────────────────────────────────
+function switchTab(tab, el) {
+  activeTab = tab;
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  el.classList.add('active');
+  document.getElementById('transcriptArea').style.display =
+    tab === 'transcript' ? 'flex' : 'none';
+  const sa = document.getElementById('summaryArea');
+  sa.style.display = tab === 'summary' ? 'flex' : 'none';
+  if (tab === 'summary') sa.classList.add('visible');
+}
+
+// ── Poll server status ──────────────────────────────────────────
+async function refreshStatus() {
+  try {
+    const res  = await fetch(`${API}/status`);
+    const data = await res.json();
+    updateUI(data);
+  } catch(e) {
+    setESP32Status('error', 'Server offline');
+  }
+}
+
+function updateUI(data) {
+  const s = data.session;
+
+  // Session ID
+  document.getElementById('sessionId').textContent    = s.session_id || '——';
+  document.getElementById('topSessionId').textContent = s.session_id || '——';
+
+  // Duration
+  const dur = Math.floor(s.duration_s || 0);
+  document.getElementById('topDuration').textContent = fmtDuration(dur);
+
+  // Audio time
+  const audioS = Math.floor(s.audio_s || 0);
+  document.getElementById('audioTime').innerHTML =
+    audioS >= 60
+      ? `${Math.floor(audioS/60)}<span>m</span>${audioS%60}<span>s</span>`
+      : `${audioS}<span>s</span>`;
+
+  // Stats
+  document.getElementById('transcriptLen').textContent = (s.transcript_len||0) + ' chars';
+  document.getElementById('segments').textContent      = s.segments || 0;
+  document.getElementById('eventsCount').textContent   = s.events   || 0;
+  document.getElementById('imagesCount').textContent   = s.images   || 0;
+  document.getElementById('summariesCount').textContent= s.summaries|| 0;
+  document.getElementById('chunksRx').textContent      =
+    Math.floor((s.audio_s||0) * 16000 * 2 / 4096);
+
+  // ESP32 connection
+  if (data.esp32_connected) {
+    setESP32Status('live', 'ESP32 Live');
+    setPipeStep('pipe-esp32', 'active', 'LIVE');
+  } else {
+    setESP32Status('idle', 'ESP32 Waiting');
+    setPipeStep('pipe-esp32', 'idle', 'IDLE');
+  }
+
+  // Summary countdown
+  if (sessionStartTime) {
+    summaryElapsed = (Date.now() - sessionStartTime) / 1000;
+    const inCycle  = summaryElapsed % summaryInterval;
+    const pct      = (inCycle / summaryInterval) * 100;
+    const remaining = summaryInterval - inCycle;
+    document.getElementById('summaryProg').style.width = pct + '%';
+    document.getElementById('summaryCountdown').textContent =
+      fmtDuration(remaining);
+  }
+
+  if (!sessionStartTime && s.duration_s > 0) {
+    sessionStartTime = Date.now() - s.duration_s * 1000;
+  }
+}
+
+function setESP32Status(state, text) {
+  const el = document.getElementById('esp32Status');
+  el.className = 'status-indicator ' + state;
+  document.getElementById('esp32StatusText').textContent = text;
+}
+
+function setPipeStep(id, state, badge) {
+  const el = document.getElementById(id);
+  el.className = 'pipe-step ' + state;
+  el.querySelector('.pipe-badge').textContent = badge;
+}
+
+// ── Poll transcript ─────────────────────────────────────────────
+async function pollTranscript() {
+  try {
+    const res  = await fetch(`${API}/transcript`);
+    const data = await res.json();
+
+    if (data.segments > lastSegCount) {
+      // New transcript segments arrived
+      const placeholder = document.getElementById('transcriptPlaceholder');
+      if (placeholder) placeholder.remove();
+
+      // Re-render all segments (simple approach)
+      const area = document.getElementById('transcriptArea');
+      area.innerHTML = '';
+
+      // We only have full_transcript — split into chunks for display
+      const text   = data.full || '';
+      const words  = text.split(' ');
+      const chunkSize = 30;
+      for (let i = 0; i < words.length; i += chunkSize) {
+        const chunk = words.slice(i, i + chunkSize).join(' ');
+        if (!chunk.trim()) continue;
+        const timeS = Math.floor((i / words.length) * data.duration_s);
+        const seg   = document.createElement('div');
+        seg.className = 'transcript-seg';
+        seg.innerHTML = `
+          <div class="seg-time">${fmtDuration(timeS)}</div>
+          <div class="seg-text">${chunk}</div>
+        `;
+        area.appendChild(seg);
+      }
+      area.scrollTop = area.scrollHeight;
+      lastSegCount = data.segments;
+      lastTranscriptLen = text.length;
+
+      // Update STT status
+      document.getElementById('sttStatus').className = 'status-indicator live';
+    }
+  } catch(e) {}
+}
+
+// ── End session ─────────────────────────────────────────────────
+async function endSession() {
+  if (!confirm('End session and generate Cornell Notes PDF?')) return;
+  try {
+    showToast('📄', 'Generating PDF', 'Processing transcript + notes...', '#2563eb');
+    setPipeStep('pipe-pdf', 'active', 'BUSY');
+    const res  = await fetch(`${API}/end_session`, { method: 'POST' });
+    const data = await res.json();
+    showToast('✅', 'Session Ended', `ID: ${data.session_id} — PDF generating`, '#10b981');
+    setTimeout(() => listOutputs(), 15000);
+  } catch(e) {
+    showToast('❌', 'Error', 'Could not end session', '#ef4444');
+  }
+}
+
+// ── List outputs ────────────────────────────────────────────────
+async function listOutputs() {
+  try {
+    const res   = await fetch(`${API}/outputs`);
+    const files = await res.json();
+    if (!files.length) { alert('No output files yet.'); return; }
+    const lines = files.map(f =>
+      `${f.name} (${f.size_kb} KB) — ${f.modified.slice(0,19)}`
+    ).join('\n');
+    alert('Output files:\n\n' + lines);
+  } catch(e) {
+    alert('Server not responding');
+  }
+}
+
+// ── Toast ────────────────────────────────────────────────────────
+function showToast(icon, title, sub, color) {
+  document.getElementById('toastIcon').textContent    = icon;
+  document.getElementById('toastTitle').textContent   = title;
+  document.getElementById('toastSub').textContent     = sub;
+  const prog = document.getElementById('toastProg');
+  prog.style.background  = color;
+  prog.style.animation   = 'none';
+  prog.offsetHeight;
+  prog.style.animation   = 'toastProg 3s linear forwards';
+  document.getElementById('toast').classList.add('show');
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() =>
+    document.getElementById('toast').classList.remove('show'), 3200);
+}
+
+// ── Add event card ────────────────────────────────────────────────
+function addEventCard(data) {
+  const cfg = EVT_CFG[data.event] || EVT_CFG.note;
+  eventCount++;
+  document.getElementById('eventBadge').textContent = eventCount;
+
+  const list = document.getElementById('eventList');
+  // Remove empty state
+  const empty = list.querySelector('.empty-events');
+  if (empty) empty.remove();
+
+  const card = document.createElement('div');
+  card.className = 'event-card';
+  const tmin = ((data.timestampMs||0) / 60000).toFixed(1);
+  card.innerHTML = `
+    <div class="event-card-accent" style="background:${cfg.color}"></div>
+    <div class="event-card-top">
+      <span class="ev-icon">${cfg.icon}</span>
+      <span class="ev-type" style="color:${cfg.color}">${cfg.label}</span>
+      <span class="ev-conf">${Math.round((data.confidence||0)*100)}%</span>
+    </div>
+    <div class="ev-phrase">"${data.phrase}"</div>
+    <div class="ev-time">${tmin} min</div>
+  `;
+  list.insertBefore(card, list.firstChild);
+  showToast(cfg.icon, cfg.label, `"${data.phrase}"`, cfg.color);
+}
+
+// ── Add summary card ─────────────────────────────────────────────
+function addSummaryCard(notes, startMin, endMin) {
+  const area = document.getElementById('summaryArea');
+  const card = document.createElement('div');
+  card.className = 'summary-card';
+  const kpHtml = (notes.key_points||[]).map(kp =>
+    `<div class="kp-item">${kp}</div>`).join('');
+  const exHtml = (notes.exam_items||[]).map(ei =>
+    `<div class="exam-item">${ei}</div>`).join('');
+  card.innerHTML = `
+    <div class="summary-card-header">
+      <span class="summary-time">${startMin.toFixed(1)}–${endMin.toFixed(1)} min</span>
+      <span class="summary-topic">${notes.topic || 'Summary'}</span>
+    </div>
+    <div class="summary-body">
+      <div class="summary-section-lbl">Key Points</div>
+      ${kpHtml || '<div class="kp-item" style="color:var(--muted)">Processing...</div>'}
+      ${exHtml ? `<div class="summary-section-lbl">⭐ Exam Items</div>${exHtml}` : ''}
+    </div>
+  `;
+  area.insertBefore(card, area.firstChild);
+  setPipeStep('pipe-gemini', 'active', 'DONE');
+}
+
+// ── WebSocket connection to ESP32 (via server relay) ─────────────
+// Listen for events forwarded from ESP32 through the server
+// For now we poll the /status endpoint
+// When edge AI events come in via POST /event, we show them
+
+// ── Start polling ────────────────────────────────────────────────
+async function startPolling() {
+  await refreshStatus();
+  await pollTranscript();
+
+  // Poll status every 3s
+  setInterval(refreshStatus,    3000);
+  // Poll transcript every 5s
+  setInterval(pollTranscript,   5000);
+}
+
+// ── Boot ─────────────────────────────────────────────────────────
+startPolling();
+
+// ── Expose for ESP32 event forwarding ────────────────────────────
+// Browser monitor.html can call this URL to push events here
+// via localStorage event bridge (same machine)
+window.addEventListener('storage', (e) => {
+  if (e.key === 'classtrack_event') {
+    try { addEventCard(JSON.parse(e.newValue)); } catch(err) {}
+  }
+  if (e.key === 'classtrack_summary') {
+    try {
+      const d = JSON.parse(e.newValue);
+      addSummaryCard(d.notes, d.startMin, d.endMin);
+    } catch(err) {}
+  }
+});
+</script>
+</body>
+</html>

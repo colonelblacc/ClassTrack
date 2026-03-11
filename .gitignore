@@ -1,0 +1,44 @@
+# ═══════════════════════════════════════════════════════════════
+#  ClassTrack .gitignore
+# ═══════════════════════════════════════════════════════════════
+
+# ── CRITICAL — never commit these ────────────────────────────
+credentials.json          # Google Cloud service account key
+*.json                    # catch any other JSON key files
+.env                      # environment variables / secrets
+secrets.py                # any python secrets file
+
+# ── Python server ────────────────────────────────────────────
+ClassTrack_Server/venv/           # virtual environment (huge, rebuild with pip install)
+ClassTrack_Server/__pycache__/
+ClassTrack_Server/**/__pycache__/
+ClassTrack_Server/*.pyc
+ClassTrack_Server/**/*.pyc
+ClassTrack_Server/outputs/        # generated PDFs, transcripts, session data
+ClassTrack_Server/outputs/images/ # captured JPEGs from camera
+ClassTrack_Server/*.log
+ClassTrack_Server/sessions/       # session state files if any
+
+# ── Arduino / firmware ───────────────────────────────────────
+ClassTrack_Firmware/**/.cache/
+ClassTrack_Firmware/**/build/
+*.elf
+*.bin
+*.map
+*.hex
+
+# ── OS junk ──────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+*~
+
+# ── Editor ───────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ── Windows ──────────────────────────────────────────────────
+$RECYCLE.BIN/
+*.lnk

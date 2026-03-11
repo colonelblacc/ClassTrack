@@ -1,0 +1,26 @@
+# ClassTrack Server — Python Dependencies
+# Install: pip install -r requirements.txt
+
+# ── Web framework ──────────────────────────────────────────────
+fastapi==0.111.0
+uvicorn[standard]==0.29.0
+python-multipart==0.0.9
+
+# ── WebSocket server (for ESP32 audio) ────────────────────────
+websockets==12.0
+
+# ── Google Cloud APIs ─────────────────────────────────────────
+google-cloud-speech==2.26.0           # Speech-to-Text
+google-generativeai==0.5.4            # Gemini 1.5 Flash
+google-api-python-client==2.128.0     # Drive, Sheets, Docs
+google-auth==2.29.0
+google-auth-oauthlib==1.2.0
+
+# ── PDF generation ────────────────────────────────────────────
+reportlab==4.1.0
+Pillow==10.3.0
+
+# ── Utilities ─────────────────────────────────────────────────
+python-dotenv==1.0.1
+aiofiles==23.2.1
+httpx==0.27.0
