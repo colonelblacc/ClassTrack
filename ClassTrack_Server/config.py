@@ -7,12 +7,12 @@ from pathlib import Path
 
 # ── Paths ─────────────────────────────────────────────────────────
 BASE_DIR     = Path(__file__).parent
-OUTPUTS_DIR  = BASE_DIR / "outputs"
-IMAGES_DIR   = OUTPUTS_DIR / "images"
-AUDIO_DIR    = OUTPUTS_DIR / "audio"
+OUTPUTS_DIR  = BASE_DIR / "outputs"   # session folders live here: outputs/session_<id>/
+AUDIO_DIR    = OUTPUTS_DIR / "audio"  # fallback for session.save_wav() if no dest given
 OUTPUTS_DIR.mkdir(exist_ok=True)
-IMAGES_DIR.mkdir(exist_ok=True)
 AUDIO_DIR.mkdir(exist_ok=True)
+# Note: per-session sub-folders (images/, audio/, summaries/) are created
+# automatically by main.py when each session starts — no need to pre-create them.
 
 # ── Server ────────────────────────────────────────────────────────
 HOST            = "0.0.0.0"       # listen on all interfaces

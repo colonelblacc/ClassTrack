@@ -196,19 +196,38 @@ class Session:
         }
 
     # ── Save full WAV ─────────────────────────────────────────────
-    def save_wav(self) -> Path:
-        ts  = self.started_at.strftime("%Y%m%d_%H%M%S")
-        out = AUDIO_DIR / f"session_{self.session_id}_{ts}.wav"
-        with wave.open(str(out), 'wb') as wf:
+    def save_wav(self, dest: Optional[Path] = None) -> Path:
+        """
+        Write all accumulated PCM chunks to a WAV file.
+
+        Args:
+            dest: Full destination path for the WAV file.
+                  If None, falls back to the legacy AUDIO_DIR location
+                  so existing callers that don't pass a path keep working.
+
+        Returns:
+            Path to the saved WAV file.
+        """
+        if dest is None:
+            # Legacy fallback — keeps old behaviour if called without a dest
+            ts   = self.started_at.strftime("%Y%m%d_%H%M%S")
+            dest = AUDIO_DIR / f"session_{self.session_id}_{ts}.wav"
+
+        # Make sure the parent directory exists
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+
+        with wave.open(str(dest), 'wb') as wf:
             wf.setnchannels(AUDIO_CHANNELS)
             wf.setsampwidth(AUDIO_BITS // 8)
             wf.setframerate(AUDIO_SAMPLE_RATE)
             with self._lock:
                 for chunk in self.audio_chunks:
                     wf.writeframes(chunk)
-        self.wav_path = out
-        print(f"[Session] WAV saved: {out} ({self.audio_seconds():.1f}s)")
-        return out
+
+        self.wav_path = dest
+        print(f"[Session] WAV saved: {dest} ({self.audio_seconds():.1f}s)")
+        return dest
 
     def __repr__(self):
         return (f"<Session {self.session_id} "
