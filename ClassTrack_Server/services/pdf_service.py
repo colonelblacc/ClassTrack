@@ -218,6 +218,43 @@ def generate_cornell_pdf(
             story.append(Spacer(1, 20))
             story.append(HRFlowable(width="100%", thickness=0.5, color=LGRAY, spaceAfter=12))
 
+        # ─── Whiteboard & Diagrams ────────────────────────────────
+        if session.image_paths:
+            story.append(Paragraph("📷 Whiteboard & Diagrams", H2))
+            story.append(HRFlowable(width="100%", thickness=0.5, color=LGRAY, spaceAfter=12))
+            
+            img_table_data = []
+            row = []
+            
+            for img_path in session.image_paths:
+                if img_path.exists():
+                    try:
+                        # Constrain image size to fit two side-by-side
+                        img = Image(str(img_path), width=7.5*cm, height=5.5*cm)
+                        row.append(img)
+                        
+                        # Once we have 2 images, push the row to the table
+                        if len(row) == 2:
+                            img_table_data.append(row)
+                            row = []
+                    except Exception as e:
+                        print(f"[PDF] Could not load image {img_path}: {e}")
+            
+            # Handle an odd number of images (pad the last row)
+            if row: 
+                row.append(Spacer(7.5*cm, 5.5*cm))
+                img_table_data.append(row)
+                
+            if img_table_data:
+                img_table = Table(img_table_data, colWidths=[8.5*cm, 8.5*cm])
+                img_table.setStyle(TableStyle([
+                    ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+                    ("ALIGN", (0,0), (-1,-1), "CENTER"),
+                    ("BOTTOMPADDING", (0,0), (-1,-1), 15),
+                ]))
+                story.append(img_table)
+                story.append(Spacer(1, 20))
+
         # ─── Event Timeline ───────────────────────────────────────
         if session.events:
             story.append(Paragraph("📌 Event Timeline", H2))

@@ -1,28 +1,22 @@
 """
-services/stt_service.py — Google Speech-to-Text
+services/stt_service.py — Groq Whisper STT
 ================================================
-Receives PCM audio chunks from the session STT buffer.
-Sends to Google STT free tier (LINEAR16, 16kHz, en-IN).
-Appends TranscriptSegment results back to the session.
-
-Free tier: 60 min/month — more than enough for demo.
+Replaces Google STT with Groq's whisper-large-v3.
+Insanely fast, generous free tier, handles overlap perfectly.
 """
 
+import os
 import time
 import struct
-import io
+import tempfile
 from typing import Optional
+from groq import Groq
 
-from config import (
-    GOOGLE_CREDENTIALS_JSON, STT_LANGUAGE,
-    STT_SAMPLE_RATE, STT_ENCODING, DEBUG_STT
-)
+from config import STT_SAMPLE_RATE, DEBUG_STT
 from core.session import Session, TranscriptSegment
 
-
 def _pcm_to_wav_bytes(pcm: bytes) -> bytes:
-    """Wrap raw PCM bytes in a WAV container for Google STT."""
-    num_frames   = len(pcm) // 2
+    """Wrap raw PCM bytes in a WAV container."""
     num_channels = 1
     sampwidth    = 2
     framerate    = STT_SAMPLE_RATE
@@ -37,137 +31,101 @@ def _pcm_to_wav_bytes(pcm: bytes) -> bytes:
     )
     return header + pcm
 
-
 class STTService:
-    """
-    Wraps Google Cloud Speech-to-Text v1.
-    Call transcribe_chunk() with raw PCM bytes.
-    """
-
     def __init__(self):
         self._client = None
-        self._config = None
         self._ready  = False
         self._init()
 
     def _init(self):
-        try:
-            from google.cloud import speech
-            from google.oauth2 import service_account
-
-            creds = service_account.Credentials.from_service_account_file(
-                str(GOOGLE_CREDENTIALS_JSON),
-                scopes=["https://www.googleapis.com/auth/cloud-platform"]
-            )
-            self._client = speech.SpeechClient(credentials=creds)
-
-            self._config = speech.RecognitionConfig(
-                encoding            = speech.RecognitionConfig.AudioEncoding.LINEAR16,
-                sample_rate_hertz   = STT_SAMPLE_RATE,
-                language_code       = STT_LANGUAGE,
-                # Additional language hints for Indian classroom context
-                alternative_language_codes = ["en-US", "en-GB"],
-                enable_automatic_punctuation = True,
-                # Free tier supports standard model
-                model               = "latest_long",
-                use_enhanced        = False,   # enhanced = paid tier
-                # Boost domain-specific words
-                speech_contexts     = [
-                    speech.SpeechContext(
-                        phrases = [
-                            "note this", "important", "exam question",
-                            "theorem", "formula", "derivation",
-                            "chapter", "definition", "example",
-                        ],
-                        boost = 15.0
-                    )
-                ],
-                enable_word_time_offsets = True,
-            )
+        api_key = os.environ.get("GROQ_API_KEY")
+        if api_key:
+            self._client = Groq(api_key=api_key)
             self._ready = True
-            print("[STT] Google Speech-to-Text initialised OK")
+            print("[STT] Groq Whisper initialised OK")
+        else:
+            print("[STT] WARNING: GROQ_API_KEY not found. Running in MOCK mode.")
 
-        except FileNotFoundError:
-            print(f"[STT] WARNING: credentials.json not found at {GOOGLE_CREDENTIALS_JSON}")
-            print("[STT] Running in MOCK mode — transcripts will be placeholder text")
-        except Exception as e:
-            print(f"[STT] WARNING: Init failed ({e}) — running in MOCK mode")
-
-    def transcribe_chunk(
-        self,
-        pcm_bytes: bytes,
-        session:   Session,
-        start_byte: int = 0
-    ) -> Optional[str]:
-        """
-        Transcribe a PCM chunk.
-        Appends TranscriptSegment to session.
-        Returns the transcript text or None.
-        """
-        if len(pcm_bytes) < 3200:   # less than 100ms — skip
+    def transcribe_chunk(self, pcm_bytes: bytes, session: Session, start_byte: int = 0) -> Optional[str]:
+        if len(pcm_bytes) < 32000:   # Require at least 1 second of audio
             return None
 
         if not self._ready:
-            return self._mock_transcribe(pcm_bytes, session, start_byte)
+            return "[Mock Transcript] Missing Groq API Key."
 
         try:
-            from google.cloud import speech
-
             wav_bytes = _pcm_to_wav_bytes(pcm_bytes)
-            audio     = speech.RecognitionAudio(content=wav_bytes)
-            t0        = time.time()
+            
+            # Groq requires a file-like object with a filename
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                tmp.write(wav_bytes)
+                tmp_path = tmp.name
 
-            response = self._client.recognize(
-                config=self._config,
-                audio=audio
-            )
+            t0 = time.time()
+            
+            with open(tmp_path, "rb") as audio_file:
+                transcription = self._client.audio.transcriptions.create(
+                    file=(tmp_path, audio_file.read()),
+                    model="whisper-large-v3",
+                    prompt="Lecture notes covering important definitions, theorems, and exam questions.",
+                    response_format="json",
+                    language="en"
+                )
+
+            os.remove(tmp_path) # Cleanup
 
             elapsed = (time.time() - t0) * 1000
             if DEBUG_STT:
-                print(f"[STT] Google responded in {elapsed:.0f}ms")
+                print(f"[STT] Groq transcribed {len(pcm_bytes)/32000:.1f}s in {elapsed:.0f}ms")
 
-            texts = []
-            for result in response.results:
-                alt = result.alternatives[0]
-                texts.append(alt.transcript)
-
+            text = transcription.text.strip()
+            
+            if text:
                 seg = TranscriptSegment(
-                    text         = alt.transcript.strip(),
+                    text         = text,
                     start_byte   = start_byte,
                     end_byte     = start_byte + len(pcm_bytes),
                     timestamp_ms = int(session.duration_seconds() * 1000),
-                    confidence   = alt.confidence,
+                    confidence   = 0.95, 
                     is_final     = True,
                 )
                 session.add_transcript(seg)
 
-            return " ".join(texts) if texts else None
+                # 🔥 HYBRID APPROACH: Server-Side Natural Language Scanner
+                lower_text = text.lower()
+                natural_triggers = {
+                    "exam": [
+                        "on the exam", "for the test", "midterm", 
+                        "will be graded", "exam question", "testable"
+                    ],
+                    "important": [
+                        "crucial point", "write this down", "most importantly", 
+                        "pay attention to", "key concept", "remember this"
+                    ]
+                }
+
+                for evt_type, phrases in natural_triggers.items():
+                    for phrase in phrases:
+                        if phrase in lower_text:
+                            # Create an event automatically!
+                            evt = EdgeEvent(
+                                event_type   = evt_type,
+                                phrase       = f"Auto-detected: '{phrase}'",
+                                confidence   = 1.0, # 100% confidence because it's an exact text match
+                                timestamp_ms = int(session.duration_seconds() * 1000),
+                                audio_offset = start_byte,
+                                wall_time    = time.strftime("%H:%M:%S")
+                            )
+                            session.add_event(evt)
+                            if DEBUG_STT:
+                                print(f"[STT-NLP] Caught natural trigger: {evt_type} ('{phrase}')")
+                            break # Prevent spamming multiple of the same event in one chunk
+
+            return text
 
         except Exception as e:
-            print(f"[STT] Error: {e}")
+            print(f"[STT] Groq Error: {e}")
             return None
-
-    def _mock_transcribe(
-        self, pcm_bytes: bytes, session: Session, start_byte: int
-    ) -> str:
-        """
-        Mock transcription when credentials not available.
-        Used for development / testing.
-        """
-        duration_s = len(pcm_bytes) / (STT_SAMPLE_RATE * 2)
-        mock_text  = f"[Mock transcript — {duration_s:.1f}s of audio at byte {start_byte}]"
-
-        seg = TranscriptSegment(
-            text         = mock_text,
-            start_byte   = start_byte,
-            end_byte     = start_byte + len(pcm_bytes),
-            timestamp_ms = int(session.duration_seconds() * 1000),
-            confidence   = 1.0,
-            is_final     = True,
-        )
-        session.add_transcript(seg)
-        return mock_text
-
 
 # ── Module-level singleton ────────────────────────────────────────────────────
 _stt: Optional[STTService] = None

@@ -53,8 +53,8 @@
 // ═══════════════════════════════════════════════════════════════
 //  CONFIG — edit WiFi credentials only, rest is set correctly
 // ═══════════════════════════════════════════════════════════════
-#define WIFI_SSID           "JioFiber-ybcXc"
-#define WIFI_PASS           "vibelight"
+#define WIFI_SSID           "Hub"
+#define WIFI_PASS           "babuswami"
 #define SERVER_IP           "192.168.29.46"
 #define SERVER_WS_PORT      8765
 #define SERVER_HTTP_PORT    8000

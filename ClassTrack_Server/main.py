@@ -119,8 +119,11 @@ async def status():
         "session":         session.stats(),
         "esp32_connected": audio_w.is_connected(),
         "server_time":     datetime.now().isoformat(),
+        
+        # 🔥 ADD THESE TWO LINES so the dashboard can read the live data:
+        "events":          [e.to_dict() for e in session.events],
+        "summaries":       [{"text": s.text, "start_ms": s.start_ms, "end_ms": s.end_ms, "key_points": s.key_points, "exam_items": s.exam_items} for s in session.summaries]
     }
-
 
 # ── Live transcript ───────────────────────────────────────────────────────────
 @app.get("/transcript")

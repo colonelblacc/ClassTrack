@@ -78,7 +78,7 @@ class Session:
         self.transcript:      List[TranscriptSegment] = []
         self.full_transcript: str = ""           # running concatenation
 
-        # STT buffer — PCM accumulates here until 30s worth, then sent to STT
+        # STT buffer — PCM accumulates here until threshold, then sent to STT
         self.stt_buffer:      bytearray = bytearray()
         self.stt_buffer_ms:   float = 0          # milliseconds in buffer
 
@@ -110,8 +110,10 @@ class Session:
             self.audio_bytes_rx += len(pcm_bytes)
             self.last_audio_ts   = time.time()
             self.stt_buffer     += pcm_bytes
+            
             # Track ms in STT buffer
             self.stt_buffer_ms  += len(pcm_bytes) / (AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * (AUDIO_BITS // 8)) * 1000
+            
             if not self.is_active:
                 self.is_active = True
                 print(f"[Session] {self.session_id} — ACTIVE (first audio)")
@@ -119,21 +121,38 @@ class Session:
     def drain_stt_buffer(self, threshold_ms: float = 30000) -> Optional[bytes]:
         """
         Returns PCM bytes from STT buffer if >= threshold_ms accumulated.
-        Drains the buffer. Returns None if not enough yet.
+        Drains the buffer, but KEEPS the last 2 seconds to overlap speech boundaries.
+        Returns None if not enough yet.
         """
+        # Calculate bytes for 2 seconds of overlap:
+        # 16000 Hz * 1 channel * 2 bytes (16-bit) = 32000 bytes per second
+        OVERLAP_BYTES = 64000
+        OVERLAP_MS    = 2000.0
+
         with self._lock:
             if self.stt_buffer_ms >= threshold_ms:
                 data = bytes(self.stt_buffer)
-                self.stt_buffer    = bytearray()
-                self.stt_buffer_ms = 0
+                
+                # Slice the buffer, keeping ONLY the last OVERLAP_BYTES
+                if len(self.stt_buffer) > OVERLAP_BYTES:
+                    self.stt_buffer = self.stt_buffer[-OVERLAP_BYTES:]
+                    self.stt_buffer_ms = OVERLAP_MS
+                else:
+                    self.stt_buffer    = bytearray()
+                    self.stt_buffer_ms = 0
+                    
                 return data
         return None
 
     def force_drain_stt_buffer(self) -> Optional[bytes]:
-        """Force drain whatever is in STT buffer regardless of size."""
+        """
+        Force drain whatever is in STT buffer regardless of size.
+        Used when the session ends to flush the final words.
+        """
         with self._lock:
             if len(self.stt_buffer) > 0:
                 data = bytes(self.stt_buffer)
+                # On force drain, we completely clear it (no overlap needed)
                 self.stt_buffer    = bytearray()
                 self.stt_buffer_ms = 0
                 return data

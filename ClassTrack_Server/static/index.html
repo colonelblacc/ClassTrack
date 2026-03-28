@@ -530,7 +530,6 @@
 </head>
 <body>
 
-<!-- ── Topbar ── -->
 <div class="topbar">
   <div class="logo">
     <div class="logo-mark">🎙</div>
@@ -557,13 +556,10 @@
   </div>
 </div>
 
-<!-- ── Main Grid ── -->
 <div class="grid">
 
-  <!-- ── LEFT PANEL ── -->
   <div class="left-panel">
 
-    <!-- Session stats -->
     <div class="panel-section">
       <div class="panel-label">Session</div>
       <div class="big-metric">
@@ -600,7 +596,6 @@
       </div>
     </div>
 
-    <!-- Pipeline -->
     <div class="panel-section">
       <div class="panel-label">Pipeline</div>
       <div class="pipeline">
@@ -632,7 +627,6 @@
       </div>
     </div>
 
-    <!-- Controls -->
     <div class="panel-section">
       <div class="panel-label">Controls</div>
       <div class="btn-row">
@@ -644,7 +638,6 @@
       </div>
     </div>
 
-    <!-- Next summary countdown -->
     <div class="panel-section">
       <div class="panel-label">Next Summary</div>
       <div class="prog-row">
@@ -658,7 +651,6 @@
 
   </div>
 
-  <!-- ── CENTRE PANEL ── -->
   <div class="centre-panel">
 
     <div class="centre-header">
@@ -669,7 +661,6 @@
       </div>
     </div>
 
-    <!-- Transcript -->
     <div class="transcript-area" id="transcriptArea">
       <div class="transcript-placeholder" id="transcriptPlaceholder">
         <div class="big">◉</div>
@@ -681,12 +672,10 @@
       </div>
     </div>
 
-    <!-- Summaries -->
     <div class="summary-area" id="summaryArea"></div>
 
   </div>
 
-  <!-- ── RIGHT PANEL ── -->
   <div class="right-panel">
     <div class="right-header">
       <span class="right-title">Edge AI Events</span>
@@ -704,7 +693,6 @@
 
 </div>
 
-<!-- Toast -->
 <div id="toast">
   <div class="toast-icon" id="toastIcon">📝</div>
   <div class="toast-text">
@@ -717,15 +705,11 @@
 <script>
 // ── Config ──────────────────────────────────────────────────────
 const API = 'http://localhost:8000';
-let pollTimer    = null;
-let clockTimer   = null;
-let summaryTimer = null;
-let lastTranscriptLen = 0;
 let lastSegCount      = 0;
-let eventCount        = 0;
+let renderedEvents    = 0;
+let renderedSummaries = 0;
 let sessionStartTime  = null;
 let summaryInterval   = 300;  // 5 min in seconds
-let summaryElapsed    = 0;
 let toastTimeout      = null;
 let activeTab         = 'transcript';
 
@@ -740,179 +724,194 @@ const EVT_CFG = {
   wake:      { icon:'🎙', color:'#06b6d4', label:'Wake Word'      },
 };
 
-// ── Clock ───────────────────────────────────────────────────────
-function updateClock() {
-  document.getElementById('clock').textContent =
-    new Date().toTimeString().slice(0,8);
-}
-setInterval(updateClock, 1000);
-updateClock();
+// ── Clock & UI Basics ───────────────────────────────────────────
+function updateClock() { document.getElementById('clock').textContent = new Date().toTimeString().slice(0,8); }
+setInterval(updateClock, 1000); updateClock();
 
-// ── Duration ────────────────────────────────────────────────────
 function fmtDuration(sec) {
   const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
   return String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
 }
 
-// ── Tab switching ───────────────────────────────────────────────
 function switchTab(tab, el) {
   activeTab = tab;
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   el.classList.add('active');
-  document.getElementById('transcriptArea').style.display =
-    tab === 'transcript' ? 'flex' : 'none';
+  document.getElementById('transcriptArea').style.display = tab === 'transcript' ? 'flex' : 'none';
   const sa = document.getElementById('summaryArea');
   sa.style.display = tab === 'summary' ? 'flex' : 'none';
   if (tab === 'summary') sa.classList.add('visible');
 }
 
-// ── Poll server status ──────────────────────────────────────────
+// ── Poll Server Status & Data ───────────────────────────────────
 async function refreshStatus() {
   try {
     const res  = await fetch(`${API}/status`);
     const data = await res.json();
-    updateUI(data);
-  } catch(e) {
-    setESP32Status('error', 'Server offline');
-  }
+    const s = data.session;
+
+    // Update Basic UI Stats
+    document.getElementById('sessionId').textContent    = s.session_id || '——';
+    document.getElementById('topSessionId').textContent = s.session_id || '——';
+    document.getElementById('topDuration').textContent  = fmtDuration(Math.floor(s.duration_s || 0));
+    
+    const audioS = Math.floor(s.audio_s || 0);
+    document.getElementById('audioTime').innerHTML = audioS >= 60 ? `${Math.floor(audioS/60)}<span>m</span>${audioS%60}<span>s</span>` : `${audioS}<span>s</span>`;
+
+    document.getElementById('transcriptLen').textContent = (s.transcript_len||0) + ' chars';
+    document.getElementById('segments').textContent      = s.segments || 0;
+    document.getElementById('eventsCount').textContent   = s.events   || 0;
+    document.getElementById('imagesCount').textContent   = s.images   || 0;
+    document.getElementById('summariesCount').textContent= s.summaries|| 0;
+    document.getElementById('chunksRx').textContent      = Math.floor((s.audio_s||0) * 16000 * 2 / 4096);
+
+    // ESP32 Connection
+    if (data.esp32_connected) {
+      document.getElementById('esp32Status').className = 'status-indicator live';
+      document.getElementById('esp32StatusText').textContent = 'ESP32 Live';
+      document.getElementById('pipe-esp32').className = 'pipe-step active';
+      document.getElementById('pipe-esp32').querySelector('.pipe-badge').textContent = 'LIVE';
+    } else {
+      document.getElementById('esp32Status').className = 'status-indicator idle';
+      document.getElementById('esp32StatusText').textContent = 'ESP32 Waiting';
+      document.getElementById('pipe-esp32').className = 'pipe-step idle';
+      document.getElementById('pipe-esp32').querySelector('.pipe-badge').textContent = 'IDLE';
+    }
+
+    // Process New Edge Events
+    if (data.events && data.events.length > renderedEvents) {
+        const newEvents = data.events.slice(renderedEvents);
+        newEvents.forEach(evt => addEventCard(evt));
+        renderedEvents = data.events.length;
+    }
+
+    // Process New Gemini Summaries
+    if (data.summaries && data.summaries.length > renderedSummaries) {
+        const newSummaries = data.summaries.slice(renderedSummaries);
+        newSummaries.forEach(sum => addSummaryCard(sum));
+        renderedSummaries = data.summaries.length;
+    }
+
+    // Summary Countdown Logic
+    if (!sessionStartTime && s.duration_s > 0) sessionStartTime = Date.now() - s.duration_s * 1000;
+    if (sessionStartTime) {
+      const summaryElapsed = (Date.now() - sessionStartTime) / 1000;
+      const inCycle  = summaryElapsed % summaryInterval;
+      document.getElementById('summaryProg').style.width = ((inCycle / summaryInterval) * 100) + '%';
+      document.getElementById('summaryCountdown').textContent = fmtDuration(summaryInterval - inCycle);
+    }
+
+  } catch(e) { console.error("Status check failed", e); }
 }
 
-function updateUI(data) {
-  const s = data.session;
-
-  // Session ID
-  document.getElementById('sessionId').textContent    = s.session_id || '——';
-  document.getElementById('topSessionId').textContent = s.session_id || '——';
-
-  // Duration
-  const dur = Math.floor(s.duration_s || 0);
-  document.getElementById('topDuration').textContent = fmtDuration(dur);
-
-  // Audio time
-  const audioS = Math.floor(s.audio_s || 0);
-  document.getElementById('audioTime').innerHTML =
-    audioS >= 60
-      ? `${Math.floor(audioS/60)}<span>m</span>${audioS%60}<span>s</span>`
-      : `${audioS}<span>s</span>`;
-
-  // Stats
-  document.getElementById('transcriptLen').textContent = (s.transcript_len||0) + ' chars';
-  document.getElementById('segments').textContent      = s.segments || 0;
-  document.getElementById('eventsCount').textContent   = s.events   || 0;
-  document.getElementById('imagesCount').textContent   = s.images   || 0;
-  document.getElementById('summariesCount').textContent= s.summaries|| 0;
-  document.getElementById('chunksRx').textContent      =
-    Math.floor((s.audio_s||0) * 16000 * 2 / 4096);
-
-  // ESP32 connection
-  if (data.esp32_connected) {
-    setESP32Status('live', 'ESP32 Live');
-    setPipeStep('pipe-esp32', 'active', 'LIVE');
-  } else {
-    setESP32Status('idle', 'ESP32 Waiting');
-    setPipeStep('pipe-esp32', 'idle', 'IDLE');
-  }
-
-  // Summary countdown
-  if (sessionStartTime) {
-    summaryElapsed = (Date.now() - sessionStartTime) / 1000;
-    const inCycle  = summaryElapsed % summaryInterval;
-    const pct      = (inCycle / summaryInterval) * 100;
-    const remaining = summaryInterval - inCycle;
-    document.getElementById('summaryProg').style.width = pct + '%';
-    document.getElementById('summaryCountdown').textContent =
-      fmtDuration(remaining);
-  }
-
-  if (!sessionStartTime && s.duration_s > 0) {
-    sessionStartTime = Date.now() - s.duration_s * 1000;
-  }
-}
-
-function setESP32Status(state, text) {
-  const el = document.getElementById('esp32Status');
-  el.className = 'status-indicator ' + state;
-  document.getElementById('esp32StatusText').textContent = text;
-}
-
-function setPipeStep(id, state, badge) {
-  const el = document.getElementById(id);
-  el.className = 'pipe-step ' + state;
-  el.querySelector('.pipe-badge').textContent = badge;
-}
-
-// ── Poll transcript ─────────────────────────────────────────────
+// ── Poll Live Transcript ────────────────────────────────────────
 async function pollTranscript() {
   try {
     const res  = await fetch(`${API}/transcript`);
     const data = await res.json();
 
     if (data.segments > lastSegCount) {
-      // New transcript segments arrived
-      const placeholder = document.getElementById('transcriptPlaceholder');
-      if (placeholder) placeholder.remove();
-
-      // Re-render all segments (simple approach)
       const area = document.getElementById('transcriptArea');
-      area.innerHTML = '';
+      
+      // Clear placeholder on first real data
+      const placeholder = document.getElementById('transcriptPlaceholder');
+      if (placeholder) area.innerHTML = '';
 
-      // We only have full_transcript — split into chunks for display
-      const text   = data.full || '';
-      const words  = text.split(' ');
-      const chunkSize = 30;
-      for (let i = 0; i < words.length; i += chunkSize) {
-        const chunk = words.slice(i, i + chunkSize).join(' ');
-        if (!chunk.trim()) continue;
-        const timeS = Math.floor((i / words.length) * data.duration_s);
-        const seg   = document.createElement('div');
-        seg.className = 'transcript-seg';
-        seg.innerHTML = `
-          <div class="seg-time">${fmtDuration(timeS)}</div>
-          <div class="seg-text">${chunk}</div>
-        `;
-        area.appendChild(seg);
-      }
-      area.scrollTop = area.scrollHeight;
+      // Check if user is scrolled up before replacing text
+      const isAtBottom = area.scrollHeight - area.scrollTop <= area.clientHeight + 50;
+
+      // Render the full transcript in a clean block
+      area.innerHTML = `
+        <div class="transcript-seg" style="flex-direction: column;">
+          <div class="seg-time" style="text-align: left; margin-bottom: 8px;">⏱ Live Audio Buffer</div>
+          <div class="seg-text" style="font-size: 14px; white-space: pre-wrap; border-left: 2px solid var(--cyan);">${data.full}</div>
+        </div>
+      `;
+      
+      if (isAtBottom) area.scrollTop = area.scrollHeight;
       lastSegCount = data.segments;
-      lastTranscriptLen = text.length;
-
-      // Update STT status
       document.getElementById('sttStatus').className = 'status-indicator live';
+      document.getElementById('pipe-stt').className = 'pipe-step active';
+      document.getElementById('pipe-stt').querySelector('.pipe-badge').textContent = 'LIVE';
     }
   } catch(e) {}
 }
 
-// ── End session ─────────────────────────────────────────────────
+// ── UI Builders ─────────────────────────────────────────────────
+function addEventCard(evt) {
+  const cfg = EVT_CFG[evt.event_type] || EVT_CFG.note;
+  document.getElementById('eventBadge').textContent = renderedEvents + 1;
+  const list = document.getElementById('eventList');
+  const empty = list.querySelector('.empty-events');
+  if (empty) empty.remove();
+
+  const card = document.createElement('div');
+  card.className = 'event-card';
+  const tmin = ((evt.timestamp_ms||0) / 60000).toFixed(1);
+  card.innerHTML = `
+    <div class="event-card-accent" style="background:${cfg.color}"></div>
+    <div class="event-card-top">
+      <span class="ev-icon">${cfg.icon}</span>
+      <span class="ev-type" style="color:${cfg.color}">${cfg.label}</span>
+      <span class="ev-conf">${Math.round((evt.confidence||0)*100)}%</span>
+    </div>
+    <div class="ev-phrase">"${evt.phrase}"</div>
+    <div class="ev-time">${tmin} min</div>
+  `;
+  list.insertBefore(card, list.firstChild);
+  showToast(cfg.icon, cfg.label, `"${evt.phrase}"`, cfg.color);
+}
+
+function addSummaryCard(sum) {
+  const area = document.getElementById('summaryArea');
+  const card = document.createElement('div');
+  card.className = 'summary-card';
+  
+  const startMin = sum.start_ms / 60000;
+  const endMin = sum.end_ms / 60000;
+  const kpHtml = (sum.key_points||[]).map(kp => `<div class="kp-item">${kp}</div>`).join('');
+  const exHtml = (sum.exam_items||[]).map(ei => `<div class="exam-item">${ei}</div>`).join('');
+  
+  card.innerHTML = `
+    <div class="summary-card-header">
+      <span class="summary-time">${startMin.toFixed(1)}–${endMin.toFixed(1)} min</span>
+      <span class="summary-topic">Section Summary</span>
+    </div>
+    <div class="summary-body">
+      <div style="font-size: 13px; color: var(--text); margin-bottom: 12px;">${sum.text}</div>
+      <div class="summary-section-lbl">Key Points</div>
+      ${kpHtml || '<div class="kp-item" style="color:var(--muted)">No key points detected.</div>'}
+      ${exHtml ? `<div class="summary-section-lbl" style="color: var(--amber);">⭐ Exam Items</div>${exHtml}` : ''}
+    </div>
+  `;
+  area.insertBefore(card, area.firstChild);
+  document.getElementById('pipe-gemini').className = 'pipe-step active';
+  document.getElementById('pipe-gemini').querySelector('.pipe-badge').textContent = 'DONE';
+}
+
+// ── Actions ─────────────────────────────────────────────────────
 async function endSession() {
   if (!confirm('End session and generate Cornell Notes PDF?')) return;
   try {
     showToast('📄', 'Generating PDF', 'Processing transcript + notes...', '#2563eb');
-    setPipeStep('pipe-pdf', 'active', 'BUSY');
+    document.getElementById('pipe-pdf').className = 'pipe-step active';
+    document.getElementById('pipe-pdf').querySelector('.pipe-badge').textContent = 'BUSY';
     const res  = await fetch(`${API}/end_session`, { method: 'POST' });
     const data = await res.json();
     showToast('✅', 'Session Ended', `ID: ${data.session_id} — PDF generating`, '#10b981');
     setTimeout(() => listOutputs(), 15000);
-  } catch(e) {
-    showToast('❌', 'Error', 'Could not end session', '#ef4444');
-  }
+  } catch(e) { showToast('❌', 'Error', 'Could not end session', '#ef4444'); }
 }
 
-// ── List outputs ────────────────────────────────────────────────
 async function listOutputs() {
   try {
     const res   = await fetch(`${API}/outputs`);
     const files = await res.json();
     if (!files.length) { alert('No output files yet.'); return; }
-    const lines = files.map(f =>
-      `${f.name} (${f.size_kb} KB) — ${f.modified.slice(0,19)}`
-    ).join('\n');
-    alert('Output files:\n\n' + lines);
-  } catch(e) {
-    alert('Server not responding');
-  }
+    alert('Output files:\n\n' + files.map(f => `${f.name} (${f.size_kb} KB)`).join('\n'));
+  } catch(e) { alert('Server not responding'); }
 }
 
-// ── Toast ────────────────────────────────────────────────────────
 function showToast(icon, title, sub, color) {
   document.getElementById('toastIcon').textContent    = icon;
   document.getElementById('toastTitle').textContent   = title;
@@ -920,99 +919,18 @@ function showToast(icon, title, sub, color) {
   const prog = document.getElementById('toastProg');
   prog.style.background  = color;
   prog.style.animation   = 'none';
-  prog.offsetHeight;
+  prog.offsetHeight; // trigger reflow
   prog.style.animation   = 'toastProg 3s linear forwards';
   document.getElementById('toast').classList.add('show');
   clearTimeout(toastTimeout);
-  toastTimeout = setTimeout(() =>
-    document.getElementById('toast').classList.remove('show'), 3200);
+  toastTimeout = setTimeout(() => document.getElementById('toast').classList.remove('show'), 3200);
 }
 
-// ── Add event card ────────────────────────────────────────────────
-function addEventCard(data) {
-  const cfg = EVT_CFG[data.event] || EVT_CFG.note;
-  eventCount++;
-  document.getElementById('eventBadge').textContent = eventCount;
-
-  const list = document.getElementById('eventList');
-  // Remove empty state
-  const empty = list.querySelector('.empty-events');
-  if (empty) empty.remove();
-
-  const card = document.createElement('div');
-  card.className = 'event-card';
-  const tmin = ((data.timestampMs||0) / 60000).toFixed(1);
-  card.innerHTML = `
-    <div class="event-card-accent" style="background:${cfg.color}"></div>
-    <div class="event-card-top">
-      <span class="ev-icon">${cfg.icon}</span>
-      <span class="ev-type" style="color:${cfg.color}">${cfg.label}</span>
-      <span class="ev-conf">${Math.round((data.confidence||0)*100)}%</span>
-    </div>
-    <div class="ev-phrase">"${data.phrase}"</div>
-    <div class="ev-time">${tmin} min</div>
-  `;
-  list.insertBefore(card, list.firstChild);
-  showToast(cfg.icon, cfg.label, `"${data.phrase}"`, cfg.color);
-}
-
-// ── Add summary card ─────────────────────────────────────────────
-function addSummaryCard(notes, startMin, endMin) {
-  const area = document.getElementById('summaryArea');
-  const card = document.createElement('div');
-  card.className = 'summary-card';
-  const kpHtml = (notes.key_points||[]).map(kp =>
-    `<div class="kp-item">${kp}</div>`).join('');
-  const exHtml = (notes.exam_items||[]).map(ei =>
-    `<div class="exam-item">${ei}</div>`).join('');
-  card.innerHTML = `
-    <div class="summary-card-header">
-      <span class="summary-time">${startMin.toFixed(1)}–${endMin.toFixed(1)} min</span>
-      <span class="summary-topic">${notes.topic || 'Summary'}</span>
-    </div>
-    <div class="summary-body">
-      <div class="summary-section-lbl">Key Points</div>
-      ${kpHtml || '<div class="kp-item" style="color:var(--muted)">Processing...</div>'}
-      ${exHtml ? `<div class="summary-section-lbl">⭐ Exam Items</div>${exHtml}` : ''}
-    </div>
-  `;
-  area.insertBefore(card, area.firstChild);
-  setPipeStep('pipe-gemini', 'active', 'DONE');
-}
-
-// ── WebSocket connection to ESP32 (via server relay) ─────────────
-// Listen for events forwarded from ESP32 through the server
-// For now we poll the /status endpoint
-// When edge AI events come in via POST /event, we show them
-
-// ── Start polling ────────────────────────────────────────────────
-async function startPolling() {
-  await refreshStatus();
-  await pollTranscript();
-
-  // Poll status every 3s
-  setInterval(refreshStatus,    3000);
-  // Poll transcript every 5s
-  setInterval(pollTranscript,   5000);
-}
-
-// ── Boot ─────────────────────────────────────────────────────────
-startPolling();
-
-// ── Expose for ESP32 event forwarding ────────────────────────────
-// Browser monitor.html can call this URL to push events here
-// via localStorage event bridge (same machine)
-window.addEventListener('storage', (e) => {
-  if (e.key === 'classtrack_event') {
-    try { addEventCard(JSON.parse(e.newValue)); } catch(err) {}
-  }
-  if (e.key === 'classtrack_summary') {
-    try {
-      const d = JSON.parse(e.newValue);
-      addSummaryCard(d.notes, d.startMin, d.endMin);
-    } catch(err) {}
-  }
-});
+// ── Boot ────────────────────────────────────────────────────────
+refreshStatus();
+pollTranscript();
+setInterval(refreshStatus, 3000);
+setInterval(pollTranscript, 3000);
 </script>
 </body>
 </html>

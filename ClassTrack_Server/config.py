@@ -3,7 +3,14 @@
 # ║  All settings in one file. Edit this before running.         ║
 # ╚══════════════════════════════════════════════════════════════╝
 
+import os
 from pathlib import Path
+from dotenv import load_dotenv
+import os
+DRIVE_SHARE_EMAIL = os.getenv("DRIVE_SHARE_EMAIL")
+
+# Load environment variables from .env file (for GROQ_API_KEY, etc.)
+load_dotenv()
 
 # ── Paths ─────────────────────────────────────────────────────────
 BASE_DIR     = Path(__file__).parent
@@ -16,31 +23,25 @@ AUDIO_DIR.mkdir(exist_ok=True)
 
 # ── Server ────────────────────────────────────────────────────────
 HOST            = "0.0.0.0"       # listen on all interfaces
-HTTP_PORT       = 8000             # FastAPI HTTP  (image upload, REST)
-WS_PORT         = 8765             # WebSocket     (audio stream from ESP32)
+HTTP_PORT       = 8000            # FastAPI HTTP  (image upload, REST)
+WS_PORT         = 8765            # WebSocket     (audio stream from ESP32)
 
-# ── Google Cloud ──────────────────────────────────────────────────
+# ── Google Cloud (Drive, Sheets, Docs, Gemini) ────────────────────
 # Free tier limits (as of 2025):
-#   Speech-to-Text : 60 min/month free  (16kHz mono PCM = fine)
 #   Gemini 1.5 Flash: 15 req/min, 1M tokens/day free
-#   Google Drive   : 15 GB free storage
-#   Google Sheets  : free
-#   Google Docs    : free
-#
-# Get credentials:
-#   1. console.cloud.google.com → New Project
-#   2. Enable: Speech-to-Text, Gemini API, Drive, Sheets, Docs APIs
-#   3. Create Service Account → download JSON key
-#   4. Set path below
+#   Google Drive    : 15 GB free storage
+#   Google Sheets   : free
+#   Google Docs     : free
 GOOGLE_CREDENTIALS_JSON = BASE_DIR / "credentials.json"  # ← your service account key
 
 # ── Gemini ────────────────────────────────────────────────────────
 GEMINI_MODEL            = "gemini-1.5-flash"   # free tier
 GEMINI_SUMMARY_INTERVAL = 300                  # summarise every 5 minutes
-GEMINI_MAX_TOKENS       = 2048
+GEMINI_MAX_TOKENS       = 4096                 # Bumped to ensure complex JSON structures don't truncate
 
-# ── Google STT ───────────────────────────────────────────────────
-STT_LANGUAGE            = "en-IN"              # Indian English
+# ── Groq STT (Whisper Large v3) ──────────────────────────────────
+# Ensure GROQ_API_KEY is placed in your .env file
+STT_LANGUAGE            = "en"                 
 STT_SAMPLE_RATE         = 16000
 STT_ENCODING            = "LINEAR16"
 STT_CHUNK_SECONDS       = 30                   # send 30s chunks to STT
@@ -54,8 +55,8 @@ SHEETS_NAME             = "ClassTrack Event Log"
 # ── Telegram ─────────────────────────────────────────────────────
 # Get bot token: message @BotFather on Telegram → /newbot
 # Get chat ID  : message @userinfobot after adding bot to channel
-TELEGRAM_BOT_TOKEN      = "YOUR_BOT_TOKEN"         # e.g. "7123456789:AAF..."
-TELEGRAM_CHANNEL_ID     = "YOUR_CHANNEL_ID"        # e.g. "-1001234567890"
+TELEGRAM_BOT_TOKEN      = os.getenv("TELEGRAM_BOT_TOKEN", "YOUR_BOT_TOKEN") 
+TELEGRAM_CHANNEL_ID     = os.getenv("TELEGRAM_CHANNEL_ID", "YOUR_CHANNEL_ID")
 TELEGRAM_ENABLED        = False    # ← set True once token is configured
 
 # ── Session ───────────────────────────────────────────────────────

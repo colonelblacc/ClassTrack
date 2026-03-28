@@ -61,8 +61,8 @@
 // ═══════════════════════════════════════════════════════════════
 //  CONFIG
 // ═══════════════════════════════════════════════════════════════
-#define WIFI_SSID        "GNXS-3b6b00"
-#define WIFI_PASS        "200C863B6B00"
+#define WIFI_SSID        "*********"
+#define WIFI_PASS        "*********"
 #define WS_PORT          8765
 
 #define PDM_CLK_PIN      42

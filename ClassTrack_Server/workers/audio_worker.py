@@ -4,7 +4,7 @@ workers/audio_worker.py — WebSocket Audio Receiver
 Accepts WebSocket connections from the ESP32.
 Strips WAV headers from each binary frame.
 Feeds raw PCM into the session.
-Drains STT buffer every 30 seconds.
+Drains STT buffer every 30 seconds (non-blocking).
 """
 
 import asyncio
@@ -108,13 +108,18 @@ class AudioWorker:
 
         if pcm and len(pcm) > 3200:  # at least 100ms
             start_byte = session.audio_bytes_rx - len(pcm)
-            # Run STT in thread pool (blocking API call)
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(
-                None,
-                self._stt.transcribe_chunk,
-                pcm, session, start_byte
-            )
+            
+            # 🔥 CRITICAL FIX: We must define a quick async wrapper to handle the blocking thread
+            async def run_stt_task():
+                loop = asyncio.get_event_loop()
+                await loop.run_in_executor(
+                    None,
+                    self._stt.transcribe_chunk,
+                    pcm, session, start_byte
+                )
+
+            # Now create_task will be happy because it is receiving a coroutine!
+            asyncio.create_task(run_stt_task())
 
     def is_connected(self) -> bool:
         return self._connected

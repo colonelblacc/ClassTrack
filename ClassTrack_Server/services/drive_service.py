@@ -92,7 +92,21 @@ class DriveService:
         if parent:
             meta["parents"] = [parent]
         f = self._drive.files().create(body=meta, fields="id").execute()
-        return f["id"]
+        folder_id = f["id"]
+        # Share with your personal Google account
+        try:
+            self._drive.permissions().create(
+                fileId=folder_id,
+                body={
+                    "type": "user",
+                    "role": "writer",
+                    "emailAddress": "colonelblackshawn@gmail.com"
+                },
+                sendNotificationEmail=False
+            ).execute()
+        except Exception as e:
+            print(f"[Drive] Share warning: {e}")
+        return folder_id
 
     # ── Upload files ──────────────────────────────────────────────
     def upload_file(

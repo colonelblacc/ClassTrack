@@ -75,6 +75,10 @@ class SummaryWorker:
 
             if notes:
                 self.notes_cache.append(notes)
+                
+                # 🔥 THE FIX: Push the summary back to the shared Session state
+                session.add_summary(notes)
+                
                 print(f"[SummaryWorker] Summary #{len(self.notes_cache)}: '{notes.topic}'")
 
                 # Update Google Sheets with summary
@@ -113,6 +117,9 @@ class SummaryWorker:
         )
         if notes:
             self.notes_cache.append(notes)
+            # Ensure the final summary also makes it into the session state
+            session.add_summary(notes) 
+            
         return notes
 
     async def generate_final(self, session: Session) -> Optional[LectureNotes]:

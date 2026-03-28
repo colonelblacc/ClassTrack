@@ -1,189 +1,172 @@
 /**
  * ╔══════════════════════════════════════════════════════════════════╗
- * ║  ClassTrack — Audio v3                                           ║
- * ║  XIAO ESP32S3 Sense → SD Card + WebSocket → Python Server       ║
- * ╠══════════════════════════════════════════════════════════════════╣
- * ║                                                                  ║
- * ║  ARCHITECTURE:                                                   ║
- * ║                                                                  ║
- * ║  [PDM Mic] → [I2S DMA]                                          ║
- * ║                  │                                               ║
- * ║                  ├──→ [SD Card]  always writing WAV             ║
- * ║                  │    rolls over at 500MB                        ║
- * ║                  │                                               ║
- * ║                  ├──→ [PSRAM Ring Buffer]  30s safety net        ║
- * ║                  │                                               ║
- * ║                  └──→ [WiFi connected?]                          ║
- * ║                            YES → WebSocket → Server             ║
- * ║                            NO  → PSRAM offline buffer           ║
- * ║                                  → auto-replay on reconnect      ║
- * ║                                                                  ║
- * ╠══════════════════════════════════════════════════════════════════╣
- * ║  BOARD SETTINGS:                                                 ║
- * ║    Board     : XIAO_ESP32S3 Sense                                ║
- * ║    Partition : Huge APP (3MB No OTA)                             ║
- * ║    PSRAM     : OPI PSRAM                                         ║
- * ║    Flash     : 8MB                                               ║
- * ║                                                                  ║
- * ║  LIBRARY:                                                        ║
- * ║    WebSockets by Links2004                                       ║
- * ║    SD (built-in Arduino)                                         ║
+ * ║  ClassTrack — Live Stream & Trigger Mode Only                    ║
+ * ║  XIAO ESP32S3 Sense                                              ║
+ * ║  Continuous Audio Stream + Triggered Camera POST                 ║
  * ╚══════════════════════════════════════════════════════════════════╝
  */
 
 #include <Arduino.h>
 #include <WiFi.h>
-#include <WebSocketsClient.h>      // ← Client (not Server) — connects TO server
+#include <WebSocketsClient.h>
+#include <HTTPClient.h>
+#include <WebServer.h>
+#include <Preferences.h>
 #include <driver/i2s.h>
 #include <esp_heap_caps.h>
-#include <SD.h>
-#include <SPI.h>
+#include "esp_camera.h"
+#include <ArduinoJson.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
-#include <freertos/semphr.h>
+
+// ESP-SR (Voice Commands)
+#include "esp_afe_sr_iface.h"
+#include "esp_afe_sr_models.h"
+#include "esp_mn_iface.h"
+#include "esp_mn_models.h"
+#include "esp_mn_speech_commands.h"
+#include "model_path.h"
 
 // ═══════════════════════════════════════════════════════════════
-//  CONFIG — edit these
+//  PROVISIONING
 // ═══════════════════════════════════════════════════════════════
-#define WIFI_SSID         "JioFiber-ybcXc"
-#define WIFI_PASS         "vibelight"
+#define PROV_AP_SSID        "ClassTrack-Setup"
+#define PROV_AP_PASS        "classtrack123"
+#define NVS_NAMESPACE       "classtrack"
+#define NVS_KEY_SSID        "ssid"
+#define NVS_KEY_PASS        "pass"
+#define NVS_KEY_SERVER_IP   "server_ip"
+#define BOOT_HOLD_RESET_MS  5000
 
-// ─── Server (your laptop) ────────────────────────────────────
-#define SERVER_IP         "192.168.29.46"
-#define SERVER_WS_PORT    8765
+static char WIFI_SSID[64]  = "";
+static char WIFI_PASS[64]  = "";
+static char SERVER_IP[32]  = "192.168.29.46"; 
 
-// ─── PDM Mic (XIAO ESP32S3 Sense built-in) ───────────────────
-#define PDM_CLK_PIN       42
-#define PDM_DATA_PIN      41
+#define SERVER_WS_PORT      8765
+#define SERVER_HTTP_PORT    8000
+#define IMAGE_ENDPOINT      "/upload_image"
 
-// ─── SD Card (XIAO ESP32S3 Sense built-in slot) ──────────────
-#define SD_CS_PIN         21
-#define SD_MOSI_PIN       9
-#define SD_MISO_PIN       8
-#define SD_SCK_PIN        7
-#define SD_MAX_FILE_MB    500      // roll over to new file at 500MB
+// ── PDM Mic ───────────────────────────────────────────────────
+#define PDM_CLK_PIN         42
+#define PDM_DATA_PIN        41
 
-// ─── LED ─────────────────────────────────────────────────────
-#define LED_PIN           LED_BUILTIN
+// ── Camera — XIAO ESP32S3 Sense ──────────────────────────────
+#define CAM_PIN_PWDN        -1
+#define CAM_PIN_RESET       -1
+#define CAM_PIN_XCLK        10
+#define CAM_PIN_SIOD        40
+#define CAM_PIN_SIOC        39
+#define CAM_PIN_D7          48
+#define CAM_PIN_D6          11
+#define CAM_PIN_D5          12
+#define CAM_PIN_D4          14
+#define CAM_PIN_D3          16
+#define CAM_PIN_D2          18
+#define CAM_PIN_D1          17
+#define CAM_PIN_D0          15
+#define CAM_PIN_VSYNC       38
+#define CAM_PIN_HREF        47
+#define CAM_PIN_PCLK        13
 
-// ─── Audio ───────────────────────────────────────────────────
-#define SAMPLE_RATE       16000
-#define SAMPLE_BITS       16
-#define CHANNELS          1
-#define DMA_BUF_COUNT     8
-#define DMA_BUF_SAMPLES   512
-#define DMA_BUF_BYTES     (DMA_BUF_SAMPLES * 2)   // 1024
+#define LED_PIN             LED_BUILTIN
 
-// ─── WAV chunk (one WebSocket frame to server) ───────────────
-#define PCM_PAYLOAD_BYTES 4096     // 128ms per chunk
-#define WAV_HEADER_BYTES  44
-#define CHUNK_TOTAL_BYTES (WAV_HEADER_BYTES + PCM_PAYLOAD_BYTES)
+// ── Audio Config ──────────────────────────────────────────────
+#define SAMPLE_RATE         16000
+#define SAMPLE_BITS         16
+#define CHANNELS            1
+#define DMA_BUF_COUNT       8
+#define DMA_BUF_SAMPLES     512
+#define DMA_BUF_BYTES       (DMA_BUF_SAMPLES * 2)
+#define PCM_PAYLOAD_BYTES   4096
+#define WAV_HEADER_BYTES    44
+#define CHUNK_TOTAL_BYTES   (WAV_HEADER_BYTES + PCM_PAYLOAD_BYTES)
 
-// ─── Queues ──────────────────────────────────────────────────
-#define AUDIO_QUEUE_DEPTH   4      // live stream queue
-#define OFFLINE_QUEUE_DEPTH 64     // offline buffer (WiFi down) — PSRAM
+// ── Queues ────────────────────────────────────────────────────
+#define AUDIO_QUEUE_DEPTH   8
+#define EVENT_QUEUE_DEPTH   16
+#define CAPTURE_QUEUE_DEPTH 8
 
-// ─── Ring buffer ─────────────────────────────────────────────
-#define RING_SECONDS      30
-#define RING_BYTES        ((uint32_t)RING_SECONDS * SAMPLE_RATE * 2)
-
-// ─── Reconnect ───────────────────────────────────────────────
-#define WIFI_RETRY_MS     5000
-#define WS_RETRY_MS       3000
+#define WIFI_RETRY_MS       5000
+#define WS_RETRY_MS         3000
+#define WAKE_WORD_TIMEOUT_MS 6000
 
 // ═══════════════════════════════════════════════════════════════
-//  CHUNK STRUCT — pointer-based (PSRAM allocated per chunk)
+//  TYPES & GLOBALS
 // ═══════════════════════════════════════════════════════════════
 typedef struct {
   uint8_t* buf;
-  uint32_t timestampMs;
-  uint32_t seqNum;
 } AudioChunk_t;
 
-// ═══════════════════════════════════════════════════════════════
-//  GLOBALS
-// ═══════════════════════════════════════════════════════════════
+typedef enum {
+  EVT_NOTE = 0, EVT_IMPORTANT = 1, EVT_EXAM = 2,
+  EVT_CAMERA = 3, EVT_START = 4, EVT_STOP = 5, EVT_WAKE = 6
+} EventType_t;
+
+typedef struct {
+  EventType_t type;
+  float       confidence;
+  char        phrase[48];
+} EventMsg_t;
+
+typedef enum { TRIG_VOICE, TRIG_SERVER, TRIG_MANUAL } TriggerReason_t;
+
+typedef struct {
+  TriggerReason_t reason;
+  char            label[32];
+} CaptureJob_t;
+
+struct PhraseEntry { const char* text; EventType_t event; const char* label; };
+static const PhraseEntry PHRASES[] = {
+  { "note this",         EVT_NOTE,      "Note This"         },
+  { "important",         EVT_IMPORTANT, "Important"         },
+  { "this is for test",  EVT_EXAM,      "Exam Content"      },
+  { "take a photo",      EVT_CAMERA,    "Take A Photo"      },
+  { "picture",           EVT_CAMERA,    "Diagram"           }
+};
+static const int NUM_PHRASES = sizeof(PHRASES) / sizeof(PHRASES[0]);
+
 static WebSocketsClient  wsClient;
-static QueueHandle_t     audioQ       = nullptr;  // live stream
-static QueueHandle_t     offlineQ     = nullptr;  // offline buffer
-static SemaphoreHandle_t ringMutex    = nullptr;
-static SemaphoreHandle_t sdMutex      = nullptr;
-
-// Ring buffer
-static uint8_t*          ringBuf      = nullptr;
-static uint32_t          ringBufBytes = 0;
-static volatile size_t   ringWrite    = 0;
-static volatile bool     ringFull     = false;
-
-// State
 static volatile bool     wsConnected  = false;
-static volatile bool     sdReady      = false;
-static volatile bool     streaming    = true;
-static volatile uint32_t seqNum       = 0;
-static volatile uint64_t audioBytes   = 0;
+static QueueHandle_t     audioQ       = nullptr;
+static QueueHandle_t     eventQ       = nullptr;
+static QueueHandle_t     captureQ     = nullptr;
 
-// SD file
-static File              sdFile;
-static char              sdFilename[32];
-static volatile uint32_t sdBytesWritten = 0;
-static volatile uint32_t sdFileIndex    = 0;
+static volatile bool     cameraReady  = false;
+static uint32_t          imageCount   = 0;
 
-// Stats
-static volatile uint32_t chunksSent    = 0;
-static volatile uint32_t chunksDropped = 0;
-static volatile uint32_t chunksOffline = 0;
-static volatile uint32_t chunksReplayed= 0;
+static const esp_afe_sr_iface_t* afe_handle = nullptr;
+static esp_afe_sr_data_t* afe_data   = nullptr;
+static const esp_mn_iface_t* mn_handle  = nullptr;
+static model_iface_data_t* mn_model   = nullptr;
+static volatile bool             wake_active= false;
+
+static const char* EVT_NAMES[]  = { "note","important","exam","camera","start","stop","wake" };
 
 // ═══════════════════════════════════════════════════════════════
-//  MEMORY ALLOCATOR
+//  MEMORY & WAV HELPERS
 // ═══════════════════════════════════════════════════════════════
 static uint8_t* psram_alloc(uint32_t bytes) {
   uint8_t* p = (uint8_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!p) p = (uint8_t*)ps_malloc(bytes);
-  if (!p) p = (uint8_t*)malloc(bytes);
-  return p;
+  return p ? p : (uint8_t*)malloc(bytes);
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  RING BUFFER
-// ═══════════════════════════════════════════════════════════════
-static void ring_write(const uint8_t* data, size_t len) {
-  if (!ringBuf || !len) return;
-  if (xSemaphoreTake(ringMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-    for (size_t i = 0; i < len; i++) {
-      ringBuf[ringWrite] = data[i];
-      ringWrite = (ringWrite + 1) % ringBufBytes;
-      if (ringWrite == 0) ringFull = true;
-    }
-    xSemaphoreGive(ringMutex);
-  }
-}
-
-static float ring_seconds() {
-  if (!ringBuf) return 0;
-  size_t used = ringFull ? ringBufBytes : ringWrite;
-  return used / (float)(SAMPLE_RATE * 2);
-}
-
-// ═══════════════════════════════════════════════════════════════
-//  WAV HEADER
-// ═══════════════════════════════════════════════════════════════
-static void wav_write_header(uint8_t* d, uint32_t dataBytes,
-                              uint32_t sr, uint16_t ch, uint16_t bits) {
-  uint32_t br = sr * ch * (bits/8);
-  uint16_t ba = ch * (bits/8);
+static void wav_write_header(uint8_t* d, uint32_t dataBytes) {
+  uint32_t sr = SAMPLE_RATE, ch = CHANNELS, bits = SAMPLE_BITS;
+  uint32_t br = sr * ch * (bits / 8);
+  uint16_t ba = ch * (bits / 8);
   uint32_t cs = 36 + dataBytes;
   d[ 0]='R';d[ 1]='I';d[ 2]='F';d[ 3]='F';
-  d[ 4]=cs&0xFF;   d[ 5]=(cs>>8)&0xFF; d[ 6]=(cs>>16)&0xFF; d[ 7]=(cs>>24)&0xFF;
+  d[ 4]=cs&0xFF; d[ 5]=(cs>>8)&0xFF; d[ 6]=(cs>>16)&0xFF; d[ 7]=(cs>>24)&0xFF;
   d[ 8]='W';d[ 9]='A';d[10]='V';d[11]='E';
   d[12]='f';d[13]='m';d[14]='t';d[15]=' ';
-  d[16]=16; d[17]=0; d[18]=0; d[19]=0;
-  d[20]=1;  d[21]=0;
-  d[22]=ch&0xFF;   d[23]=(ch>>8)&0xFF;
-  d[24]=sr&0xFF;   d[25]=(sr>>8)&0xFF;  d[26]=(sr>>16)&0xFF; d[27]=(sr>>24)&0xFF;
-  d[28]=br&0xFF;   d[29]=(br>>8)&0xFF;  d[30]=(br>>16)&0xFF; d[31]=(br>>24)&0xFF;
-  d[32]=ba&0xFF;   d[33]=(ba>>8)&0xFF;
+  d[16]=16;d[17]=0;d[18]=0;d[19]=0;
+  d[20]=1; d[21]=0;
+  d[22]=ch&0xFF; d[23]=(ch>>8)&0xFF;
+  d[24]=sr&0xFF; d[25]=(sr>>8)&0xFF; d[26]=(sr>>16)&0xFF; d[27]=(sr>>24)&0xFF;
+  d[28]=br&0xFF; d[29]=(br>>8)&0xFF; d[30]=(br>>16)&0xFF; d[31]=(br>>24)&0xFF;
+  d[32]=ba&0xFF; d[33]=(ba>>8)&0xFF;
   d[34]=bits&0xFF; d[35]=(bits>>8)&0xFF;
   d[36]='d';d[37]='a';d[38]='t';d[39]='a';
   d[40]=dataBytes&0xFF; d[41]=(dataBytes>>8)&0xFF;
@@ -191,223 +174,173 @@ static void wav_write_header(uint8_t* d, uint32_t dataBytes,
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  SD CARD — open new WAV file
+//  FIRE EVENT (VOICE TRIGGERS)
 // ═══════════════════════════════════════════════════════════════
-static void sd_open_new_file() {
-  if (!sdReady) return;
-  if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(100)) != pdTRUE) return;
+static void fire_event(EventType_t type, const char* phrase, float confidence) {
+  EventMsg_t evt;
+  evt.type = type;
+  evt.confidence = confidence;
+  strncpy(evt.phrase, phrase, sizeof(evt.phrase) - 1);
+  xQueueSend(eventQ, &evt, 0);
 
-  if (sdFile) sdFile.close();
-
-  // Filename: /CT_0001.wav, /CT_0002.wav etc.
-  snprintf(sdFilename, sizeof(sdFilename), "/CT_%04lu.wav", (unsigned long)++sdFileIndex);
-  sdFile = SD.open(sdFilename, FILE_WRITE);
-
-  if (sdFile) {
-    // Write placeholder WAV header (data size = 0, updated on close)
-    uint8_t hdr[WAV_HEADER_BYTES];
-    wav_write_header(hdr, 0, SAMPLE_RATE, CHANNELS, SAMPLE_BITS);
-    sdFile.write(hdr, WAV_HEADER_BYTES);
-    sdBytesWritten = 0;
-    Serial.printf("[SD] New file: %s\n", sdFilename);
-  } else {
-    Serial.printf("[SD] Failed to open %s\n", sdFilename);
+  // Blink LED
+  for (int i = 0; i < 2; i++) {
+    digitalWrite(LED_PIN, HIGH); vTaskDelay(pdMS_TO_TICKS(80));
+    digitalWrite(LED_PIN, LOW);  vTaskDelay(pdMS_TO_TICKS(80));
   }
-  xSemaphoreGive(sdMutex);
-}
+  Serial.printf("[Event] %s | '%s'\n", EVT_NAMES[type], phrase);
 
-// ── Update WAV header with actual data size ───────────────────
-static void sd_finalize_file() {
-  if (!sdReady || !sdFile) return;
-  if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(200)) != pdTRUE) return;
-
-  // Rewrite WAV header with correct data size
-  uint8_t hdr[WAV_HEADER_BYTES];
-  wav_write_header(hdr, sdBytesWritten, SAMPLE_RATE, CHANNELS, SAMPLE_BITS);
-  sdFile.seek(0);
-  sdFile.write(hdr, WAV_HEADER_BYTES);
-  sdFile.flush();
-  sdFile.close();
-
-  float sizeMB = (sdBytesWritten + WAV_HEADER_BYTES) / 1048576.0f;
-  float durMin = sdBytesWritten / (float)(SAMPLE_RATE * 2) / 60.0f;
-  Serial.printf("[SD] Closed %s — %.1f MB / %.1f min\n",
-    sdFilename, sizeMB, durMin);
-  xSemaphoreGive(sdMutex);
-}
-
-// ── Write PCM to SD ───────────────────────────────────────────
-static void sd_write_pcm(const uint8_t* data, size_t len) {
-  if (!sdReady || !sdFile) return;
-  if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(10)) != pdTRUE) return;
-
-  sdFile.write(data, len);
-  sdBytesWritten += len;
-
-  // Roll over if file exceeds SD_MAX_FILE_MB
-  if (sdBytesWritten >= (uint32_t)SD_MAX_FILE_MB * 1048576) {
-    xSemaphoreGive(sdMutex);
-    sd_finalize_file();
-    sd_open_new_file();
-    return;
+  // TRIGGER CAMERA
+  if (type == EVT_CAMERA) {
+    CaptureJob_t job = { TRIG_VOICE, "" };
+    strncpy(job.label, phrase, sizeof(job.label) - 1);
+    xQueueSend(captureQ, &job, 0);
   }
-
-  // Flush every 64KB to avoid data loss on power cut
-  static uint32_t lastFlush = 0;
-  if (sdBytesWritten - lastFlush >= 65536) {
-    sdFile.flush();
-    lastFlush = sdBytesWritten;
-  }
-
-  xSemaphoreGive(sdMutex);
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  WEBSOCKET EVENTS
+//  WEBSOCKET CLIENT
 // ═══════════════════════════════════════════════════════════════
 static void ws_event(WStype_t type, uint8_t* payload, size_t len) {
   switch (type) {
     case WStype_CONNECTED:
-      Serial.printf("[WS] Connected to server ws://%s:%d\n",
-        SERVER_IP, SERVER_WS_PORT);
       wsConnected = true;
-
-      // Send format info so server knows what's coming
-      {
-        char info[160];
-        snprintf(info, sizeof(info),
-          "{\"type\":\"format\",\"sampleRate\":%d,\"bits\":%d,"
-          "\"channels\":%d,\"chunkPcmBytes\":%d,\"device\":\"XIAO_ESP32S3\"}",
-          SAMPLE_RATE, SAMPLE_BITS, CHANNELS, PCM_PAYLOAD_BYTES);
-        wsClient.sendTXT(info);
-      }
-
-      // Replay any offline-buffered chunks
-      if (uxQueueMessagesWaiting(offlineQ) > 0) {
-        Serial.printf("[WS] Replaying %u offline chunks...\n",
-          uxQueueMessagesWaiting(offlineQ));
-      }
+      Serial.printf("[WS] Connected to ws://%s:%d\n", SERVER_IP, SERVER_WS_PORT);
       break;
-
     case WStype_DISCONNECTED:
-      Serial.println("[WS] Disconnected from server — buffering offline");
       wsConnected = false;
+      Serial.println("[WS] Disconnected");
       break;
-
     case WStype_TEXT:
-      Serial.printf("[WS] Server: %s\n", payload);
+      Serial.printf("[WS] Server message: %s\n", payload);
+      // 🔥 NEW FEATURE: Let the server trigger a photo!
+      if (strcmp((char*)payload, "CAPTURE") == 0) {
+        Serial.println("[Trigger] Server requested photo!");
+        CaptureJob_t job = { TRIG_SERVER, "server_cmd" };
+        xQueueSend(captureQ, &job, 0);
+      }
       break;
-
-    case WStype_ERROR:
-      Serial.println("[WS] Error");
-      wsConnected = false;
-      break;
-
     default: break;
   }
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  I2S INIT
+//  HARDWARE INITS
 // ═══════════════════════════════════════════════════════════════
 static void i2s_init() {
   i2s_config_t cfg = {
     .mode                 = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX | I2S_MODE_PDM),
     .sample_rate          = SAMPLE_RATE,
     .bits_per_sample      = I2S_BITS_PER_SAMPLE_16BIT,
-    .channel_format       = I2S_CHANNEL_FMT_ONLY_LEFT,
-    .communication_format = I2S_COMM_FORMAT_STAND_PCM_SHORT,
+    .channel_format       = I2S_CHANNEL_FMT_RIGHT_LEFT, 
+    .communication_format = I2S_COMM_FORMAT_STAND_I2S,  
     .intr_alloc_flags     = ESP_INTR_FLAG_LEVEL1,
     .dma_buf_count        = DMA_BUF_COUNT,
     .dma_buf_len          = DMA_BUF_SAMPLES,
-    .use_apll             = false,
-    .tx_desc_auto_clear   = false,
-    .fixed_mclk           = 0
+    .use_apll             = false
   };
   i2s_pin_config_t pins = {
-    .mck_io_num   = I2S_PIN_NO_CHANGE,
-    .bck_io_num   = I2S_PIN_NO_CHANGE,
-    .ws_io_num    = PDM_CLK_PIN,
-    .data_out_num = I2S_PIN_NO_CHANGE,
-    .data_in_num  = PDM_DATA_PIN
+    .mck_io_num = I2S_PIN_NO_CHANGE, .bck_io_num = I2S_PIN_NO_CHANGE,
+    .ws_io_num  = PDM_CLK_PIN, .data_out_num = I2S_PIN_NO_CHANGE, .data_in_num = PDM_DATA_PIN
   };
-  ESP_ERROR_CHECK(i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL));
-  ESP_ERROR_CHECK(i2s_set_pin(I2S_NUM_0, &pins));
-  ESP_ERROR_CHECK(i2s_zero_dma_buffer(I2S_NUM_0));
-  Serial.printf("[I2S] PDM %dHz %d-bit mono\n", SAMPLE_RATE, SAMPLE_BITS);
+  i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
+  i2s_set_pin(I2S_NUM_0, &pins);
+  i2s_zero_dma_buffer(I2S_NUM_0);
+}
+
+static bool camera_init() {
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0; config.ledc_timer = LEDC_TIMER_0;
+  config.pin_d0 = CAM_PIN_D0; config.pin_d1 = CAM_PIN_D1;
+  config.pin_d2 = CAM_PIN_D2; config.pin_d3 = CAM_PIN_D3;
+  config.pin_d4 = CAM_PIN_D4; config.pin_d5 = CAM_PIN_D5;
+  config.pin_d6 = CAM_PIN_D6; config.pin_d7 = CAM_PIN_D7;
+  config.pin_xclk = CAM_PIN_XCLK; config.pin_pclk = CAM_PIN_PCLK;
+  config.pin_vsync = CAM_PIN_VSYNC; config.pin_href = CAM_PIN_HREF;
+  config.pin_sccb_sda = CAM_PIN_SIOD; config.pin_sccb_scl = CAM_PIN_SIOC;
+  config.pin_pwdn = CAM_PIN_PWDN; config.pin_reset = CAM_PIN_RESET;
+  config.xclk_freq_hz = 5000000; config.pixel_format = PIXFORMAT_JPEG;
+  config.frame_size   = FRAMESIZE_VGA; config.jpeg_quality = 12;
+  config.fb_count     = 1; config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+  
+  if (esp_camera_init(&config) != ESP_OK) return false;
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (fb) esp_camera_fb_return(fb);
+  return true;
+}
+
+static bool espsr_init() {
+  srmodel_list_t* models = esp_srmodel_init("model");
+  if (!models) return false;
+
+  afe_config_t* afe_cfg = afe_config_init("M", models, AFE_TYPE_SR, AFE_MODE_LOW_COST);
+  afe_cfg->afe_perferred_core = 1;
+  afe_cfg->memory_alloc_mode  = AFE_MEMORY_ALLOC_MORE_PSRAM;
+  afe_handle = esp_afe_handle_from_config(afe_cfg);
+  afe_data = afe_handle->create_from_config(afe_cfg);
+  afe_config_free(afe_cfg);
+  
+  char* mn_name = esp_srmodel_filter(models, ESP_MN_PREFIX, ESP_MN_ENGLISH);
+  mn_handle = esp_mn_handle_from_name(mn_name);
+  mn_model = mn_handle->create(mn_name, WAKE_WORD_TIMEOUT_MS / 1000);
+  
+  esp_mn_commands_alloc(mn_handle, mn_model);
+  for (int i = 0; i < NUM_PHRASES; i++) esp_mn_commands_add(i + 1, PHRASES[i].text);
+  esp_mn_commands_update();
+  return true;
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  TASK A — AudioCapture  (Core 1, Priority 5)
-//  Reads I2S → SD card + ring buffer + audio queue
+//  TASKS
 // ═══════════════════════════════════════════════════════════════
-static void task_audio_capture(void* pv) {
-  Serial.printf("[AudioCapture] Core %d\n", xPortGetCoreID());
-
-  static int16_t  dmaBuf[DMA_BUF_SAMPLES];
-  static uint8_t  pcmAccum[PCM_PAYLOAD_BYTES];
-  static size_t   pcmFill  = 0;
-  static uint32_t localSeq = 0;
+static void task_afe_feed(void* pv) {
+  int afeSamples = afe_handle->get_feed_chunksize(afe_data);
+  int16_t* feedBuf = (int16_t*)heap_caps_malloc(afeSamples * 2, MALLOC_CAP_INTERNAL);
+  int fillPos = 0;
+  static uint8_t pcmAccum[PCM_PAYLOAD_BYTES];
+  static size_t pcmFill = 0;
 
   for (;;) {
     size_t bytesRead = 0;
-    esp_err_t err = i2s_read(I2S_NUM_0, dmaBuf, DMA_BUF_BYTES,
-                              &bytesRead, pdMS_TO_TICKS(100));
-    if (err != ESP_OK || bytesRead == 0) continue;
+    int16_t dmaBuf[DMA_BUF_SAMPLES];
+    if (i2s_read(I2S_NUM_0, dmaBuf, DMA_BUF_BYTES, &bytesRead, pdMS_TO_TICKS(100)) != ESP_OK || !bytesRead) continue;
 
-    int16_t* s = dmaBuf;
-    for (int i = 0; i < (int)(bytesRead/2); i++) {
-      if (s[i] >  28000) s[i] =  28000;
-      if (s[i] < -28000) s[i] = -28000;
+    int rawSamples = bytesRead / 2;      
+    int monoSamples = rawSamples / 2;    
+    int16_t monoBuf[DMA_BUF_SAMPLES / 2]; 
+
+    for (int i = 0; i < monoSamples; i++) {
+      int32_t amp = (int32_t)dmaBuf[i * 2] * 4; 
+      monoBuf[i] = (int16_t)constrain(amp, -32768, 32767);
     }
 
-    uint8_t* raw = (uint8_t*)dmaBuf;
-    audioBytes  += bytesRead;
+    uint8_t* rawBytes = (uint8_t*)monoBuf;
+    size_t monoBytesRead = monoSamples * 2;
 
-    // ── 1. Always write to SD ─────────────────────────────────
-    sd_write_pcm(raw, bytesRead);
+    // Feed AFE
+    int srcPos = 0;
+    while (srcPos < monoSamples) {
+      int copy = min(afeSamples - fillPos, monoSamples - srcPos);
+      memcpy(feedBuf + fillPos, monoBuf + srcPos, copy * 2);
+      fillPos += copy; srcPos += copy;
+      if (fillPos >= afeSamples) { afe_handle->feed(afe_data, feedBuf); fillPos = 0; }
+    }
 
-    // ── 2. Always write to ring buffer ────────────────────────
-    ring_write(raw, bytesRead);
-
-    // ── 3. Accumulate into WAV chunk ──────────────────────────
+    // Accumulate and Stream Continuous Audio
     size_t pos = 0;
-    while (pos < bytesRead) {
-      size_t copy = min(PCM_PAYLOAD_BYTES - pcmFill, bytesRead - pos);
-      memcpy(pcmAccum + pcmFill, raw + pos, copy);
-      pcmFill += copy;
-      pos     += copy;
+    while (pos < monoBytesRead) {
+      size_t copy = min(PCM_PAYLOAD_BYTES - pcmFill, monoBytesRead - pos);
+      memcpy(pcmAccum + pcmFill, rawBytes + pos, copy);
+      pcmFill += copy; pos += copy;
 
       if (pcmFill >= PCM_PAYLOAD_BYTES) {
-
-        // Build WAV chunk in PSRAM
-        uint8_t* cbuf = psram_alloc(CHUNK_TOTAL_BYTES);
-        if (cbuf) {
-          wav_write_header(cbuf, PCM_PAYLOAD_BYTES,
-                           SAMPLE_RATE, CHANNELS, SAMPLE_BITS);
-          memcpy(cbuf + WAV_HEADER_BYTES, pcmAccum, PCM_PAYLOAD_BYTES);
-
-          AudioChunk_t chunk = { cbuf, millis(), localSeq++ };
-
-          if (wsConnected) {
-            // ── Live: try live queue first ─────────────────────
-            if (xQueueSend(audioQ, &chunk, 0) != pdTRUE) {
-              // Live queue full — put in offline buffer
-              if (xQueueSend(offlineQ, &chunk, 0) != pdTRUE) {
-                free(cbuf);   // both queues full — drop
-                chunksDropped++;
-              } else {
-                chunksOffline++;
-              }
-            }
-          } else {
-            // ── Offline: buffer for replay ─────────────────────
-            if (xQueueSend(offlineQ, &chunk, 0) != pdTRUE) {
-              free(cbuf);
-              chunksDropped++;
-            } else {
-              chunksOffline++;
-            }
+        if (wsConnected) {
+          uint8_t* cbuf = psram_alloc(CHUNK_TOTAL_BYTES);
+          if (cbuf) {
+            wav_write_header(cbuf, PCM_PAYLOAD_BYTES);
+            memcpy(cbuf + WAV_HEADER_BYTES, pcmAccum, PCM_PAYLOAD_BYTES);
+            AudioChunk_t chunk = { cbuf };
+            if (xQueueSend(audioQ, &chunk, 0) != pdTRUE) free(cbuf);
           }
         }
         pcmFill = 0;
@@ -416,278 +349,165 @@ static void task_audio_capture(void* pv) {
   }
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  TASK B — WSSender  (Core 0, Priority 3)
-//  Handles WebSocket loop + sends live + replays offline chunks
-// ═══════════════════════════════════════════════════════════════
+static void task_wakenet(void* pv) {
+  static uint32_t wakeAt = 0;
+  static bool mnActive = false;
+  for (;;) {
+    afe_fetch_result_t* res = afe_handle->fetch(afe_data);
+    if (!res) { vTaskDelay(1); continue; }
+
+    if (res->wakeup_state == WAKENET_DETECTED) {
+      fire_event(EVT_WAKE, "hi esp", 0.95f);
+      wake_active = true; wakeAt = millis(); mnActive = true;
+      mn_handle->clean(mn_model);
+    }
+
+    if (mnActive && res->vad_state == AFE_VAD_SPEECH) {
+      if (mn_handle->detect(mn_model, res->data) == ESP_MN_STATE_DETECTED) {
+        esp_mn_results_t* result = mn_handle->get_results(mn_model);
+        if (result && result->num > 0) {
+          int id = result->command_id[0];
+          if (id >= 1 && id <= NUM_PHRASES) fire_event(PHRASES[id-1].event, PHRASES[id-1].label, result->prob[0]);
+        }
+        mnActive = wake_active = false;
+      } else if (millis() - wakeAt > WAKE_WORD_TIMEOUT_MS) {
+        mnActive = wake_active = false;
+      }
+    }
+  }
+}
+
 static void task_ws_sender(void* pv) {
-  Serial.printf("[WSSender] Core %d\n", xPortGetCoreID());
-
   AudioChunk_t chunk;
-  static uint32_t lastStats = 0;
-
+  EventMsg_t evt;
   for (;;) {
-    // ── WebSocket loop (must call frequently) ─────────────────
     wsClient.loop();
-
-    if (wsConnected) {
-      // ── Priority 1: replay offline buffer first ───────────
-      if (xQueueReceive(offlineQ, &chunk, 0) == pdTRUE) {
-        wsClient.sendBIN(chunk.buf, CHUNK_TOTAL_BYTES);
-        free(chunk.buf); chunk.buf = nullptr;
-        chunksReplayed++;
-        chunksSent++;
-        continue;   // keep draining offline queue
-      }
-
-      // ── Priority 2: live stream ───────────────────────────
-      if (xQueueReceive(audioQ, &chunk, pdMS_TO_TICKS(10)) == pdTRUE) {
-        wsClient.sendBIN(chunk.buf, CHUNK_TOTAL_BYTES);
-        free(chunk.buf); chunk.buf = nullptr;
-        chunksSent++;
-      }
-
-    } else {
-      // Not connected — drain live queue into offline buffer
-      while (xQueueReceive(audioQ, &chunk, 0) == pdTRUE) {
-        if (xQueueSend(offlineQ, &chunk, 0) != pdTRUE) {
-          if (chunk.buf) { free(chunk.buf); chunk.buf = nullptr; }
-          chunksDropped++;
-        } else {
-          chunksOffline++;
-        }
-      }
-      vTaskDelay(pdMS_TO_TICKS(20));
-    }
-
-    // ── Stats every 10s ──────────────────────────────────────
-    if (millis() - lastStats >= 10000) {
-      lastStats = millis();
-      Serial.printf(
-        "[Stats] Sent:%u | Offline:%u | Replayed:%u | Dropped:%u | "
-        "Ring:%.0fs | SD:%.1fMB | Queue(live:%u off:%u) | PSRAMfree:%u\n",
-        chunksSent, chunksOffline, chunksReplayed, chunksDropped,
-        ring_seconds(),
-        (sdBytesWritten + WAV_HEADER_BYTES) / 1048576.0f,
-        uxQueueMessagesWaiting(audioQ),
-        uxQueueMessagesWaiting(offlineQ),
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-    }
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════
-//  TASK C — WiFiWatch  (Core 0, Priority 1)
-//  Monitors WiFi + WebSocket, reconnects on drop
-// ═══════════════════════════════════════════════════════════════
-static void task_wifi_watch(void* pv) {
-  Serial.printf("[WiFiWatch] Core %d\n", xPortGetCoreID());
-  static uint32_t lastWifiCheck = 0;
-  static uint32_t lastWsCheck   = 0;
-
-  for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(500));
-
-    // ── WiFi check ────────────────────────────────────────────
-    if (millis() - lastWifiCheck >= WIFI_RETRY_MS) {
-      lastWifiCheck = millis();
-      if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[WiFi] Disconnected — reconnecting...");
-        wsConnected = false;
-        WiFi.reconnect();
-        uint32_t t0 = millis();
-        while (WiFi.status() != WL_CONNECTED && millis()-t0 < 10000) {
-          vTaskDelay(pdMS_TO_TICKS(500));
-        }
-        if (WiFi.status() == WL_CONNECTED) {
-          Serial.printf("[WiFi] Reconnected: %s\n",
-            WiFi.localIP().toString().c_str());
-        }
-      }
-    }
-
-    // ── WebSocket reconnect ───────────────────────────────────
-    if (!wsConnected && WiFi.status() == WL_CONNECTED) {
-      if (millis() - lastWsCheck >= WS_RETRY_MS) {
-        lastWsCheck = millis();
-        Serial.printf("[WS] Reconnecting to %s:%d...\n",
-          SERVER_IP, SERVER_WS_PORT);
-        wsClient.begin(SERVER_IP, SERVER_WS_PORT, "/");
-      }
-    }
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════
-//  TASK D — SDFlush  (Core 0, Priority 1)
-//  Periodic SD flush every 30s + handles BOOT button to
-//  finalise current file and open a new one
-// ═══════════════════════════════════════════════════════════════
-static void task_sd_flush(void* pv) {
-  Serial.printf("[SDFlush] Core %d\n", xPortGetCoreID());
-  static uint32_t lastFlush = 0;
-
-  for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(1000));
-
-    // Periodic flush every 30s
-    if (millis() - lastFlush >= 30000) {
-      lastFlush = millis();
-      if (sdReady && sdFile) {
-        if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-          sdFile.flush();
-          xSemaphoreGive(sdMutex);
-        }
-        float sizeMB = sdBytesWritten / 1048576.0f;
-        Serial.printf("[SD] Flushed — %.1f MB written to %s\n",
-          sizeMB, sdFilename);
-      }
-    }
-
-    // BOOT button (GPIO0) = manual file roll-over
-    if (digitalRead(0) == LOW) {
+    if (!wsConnected) {
+      while (xQueueReceive(audioQ, &chunk, 0) == pdTRUE) { if (chunk.buf) free(chunk.buf); }
       vTaskDelay(pdMS_TO_TICKS(50));
-      if (digitalRead(0) == LOW) {
-        Serial.println("[SD] BOOT button — rolling over to new file");
-        sd_finalize_file();
-        vTaskDelay(pdMS_TO_TICKS(200));
-        sd_open_new_file();
-        vTaskDelay(pdMS_TO_TICKS(500));  // debounce
-      }
+      continue;
+    }
+
+    while (xQueueReceive(eventQ, &evt, 0) == pdTRUE) {
+      char json[128];
+      snprintf(json, sizeof(json), "{\"type\":\"event\",\"event\":\"%s\",\"phrase\":\"%s\"}", EVT_NAMES[evt.type], evt.phrase);
+      wsClient.sendTXT(json);
+    }
+
+    if (xQueueReceive(audioQ, &chunk, pdMS_TO_TICKS(10)) == pdTRUE) {
+      wsClient.sendBIN(chunk.buf, CHUNK_TOTAL_BYTES);
+      free(chunk.buf);
     }
   }
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  LED — blink pattern shows status
-//  Fast blink = connecting | Slow blink = no server | Solid = live
-// ═══════════════════════════════════════════════════════════════
-static void task_led(void* pv) {
+static void task_capture_upload(void* pv) {
+  CaptureJob_t job;
   for (;;) {
-    if (wsConnected) {
-      // Solid ON = streaming live
-      digitalWrite(LED_PIN, HIGH);
-      vTaskDelay(pdMS_TO_TICKS(2000));
-      // Brief off pulse every 2s to show it's alive
-      digitalWrite(LED_PIN, LOW);
-      vTaskDelay(pdMS_TO_TICKS(80));
-    } else if (WiFi.status() == WL_CONNECTED) {
-      // WiFi ok but no server — slow blink
-      digitalWrite(LED_PIN, HIGH); vTaskDelay(pdMS_TO_TICKS(500));
-      digitalWrite(LED_PIN, LOW);  vTaskDelay(pdMS_TO_TICKS(500));
-    } else {
-      // No WiFi — fast blink
-      digitalWrite(LED_PIN, HIGH); vTaskDelay(pdMS_TO_TICKS(100));
-      digitalWrite(LED_PIN, LOW);  vTaskDelay(pdMS_TO_TICKS(100));
+    if (xQueueReceive(captureQ, &job, portMAX_DELAY) == pdTRUE) {
+      if (!cameraReady || !wsConnected) continue;
+      camera_fb_t* fb = esp_camera_fb_get();
+      if (!fb) continue;
+      
+      imageCount++;
+      char url[80];
+      snprintf(url, sizeof(url), "http://%s:%d%s", SERVER_IP, SERVER_HTTP_PORT, IMAGE_ENDPOINT);
+      
+      HTTPClient http;
+      http.begin(url);
+      http.addHeader("Content-Type", "image/jpeg");
+      int code = http.POST(fb->buf, fb->len);
+      Serial.printf("[Camera] Image %u POSTed -> Code %d\n", imageCount, code);
+      http.end();
+      
+      esp_camera_fb_return(fb);
     }
   }
 }
 
+static void task_wifi_watch(void* pv) {
+  for (;;) {
+    if (WiFi.status() != WL_CONNECTED) {
+      wsConnected = false;
+      WiFi.reconnect();
+      vTaskDelay(pdMS_TO_TICKS(5000));
+    } else if (!wsConnected) {
+      wsClient.begin(SERVER_IP, SERVER_WS_PORT, "/");
+      vTaskDelay(pdMS_TO_TICKS(3000));
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════
-//  SETUP
+//  SETUP & LOOP
 // ═══════════════════════════════════════════════════════════════
 void setup() {
   Serial.begin(115200);
-  delay(800);
-
-  Serial.println("\n╔══════════════════════════════════════════════╗");
-  Serial.println("║  ClassTrack Audio v3 — SD + Server Stream    ║");
-  Serial.println("╚══════════════════════════════════════════════╝");
-
   pinMode(LED_PIN, OUTPUT);
-  pinMode(0, INPUT_PULLUP);  // BOOT button
+  pinMode(0, INPUT_PULLUP);
 
-  // ── 1. PSRAM ring buffer ──────────────────────────────────────
-  ringMutex    = xSemaphoreCreateMutex();
-  sdMutex      = xSemaphoreCreateMutex();
-  ringBuf      = psram_alloc(RING_BYTES);
-  ringBufBytes = ringBuf ? RING_BYTES : 0;
-  if (ringBuf) {
-    memset(ringBuf, 0, RING_BYTES);
-    Serial.printf("[Ring] %.1f MB PSRAM ring buffer\n", RING_BYTES/1048576.0f);
+  // Load WiFi setup
+  Preferences prefs;
+  prefs.begin(NVS_NAMESPACE, true);
+  String ssid = prefs.getString(NVS_KEY_SSID, "");
+  String pass = prefs.getString(NVS_KEY_PASS, "");
+  String ip   = prefs.getString(NVS_KEY_SERVER_IP, "192.168.29.46");
+  prefs.end();
+
+  if (ssid.length() > 0) {
+    strncpy(WIFI_SSID, ssid.c_str(), 63);
+    strncpy(WIFI_PASS, pass.c_str(), 63);
+    strncpy(SERVER_IP, ip.c_str(), 31);
   } else {
-    Serial.println("[Ring] WARNING: PSRAM alloc failed");
+    Serial.println("No WiFi Setup! Flash memory cleared?");
+    while(1) delay(100); // Wait for manual setup implementation
   }
 
-  // ── 2. Queues ────────────────────────────────────────────────
-  audioQ   = xQueueCreate(AUDIO_QUEUE_DEPTH,   sizeof(AudioChunk_t));
-  offlineQ = xQueueCreate(OFFLINE_QUEUE_DEPTH, sizeof(AudioChunk_t));
-  if (!audioQ || !offlineQ) {
-    Serial.println("[FATAL] Queue creation failed");
-    while (true) delay(1000);
-  }
-  Serial.printf("[Queue] Live: %d slots | Offline: %d slots\n",
-    AUDIO_QUEUE_DEPTH, OFFLINE_QUEUE_DEPTH);
+  audioQ   = xQueueCreate(AUDIO_QUEUE_DEPTH, sizeof(AudioChunk_t));
+  eventQ   = xQueueCreate(EVENT_QUEUE_DEPTH, sizeof(EventMsg_t));
+  captureQ = xQueueCreate(CAPTURE_QUEUE_DEPTH, sizeof(CaptureJob_t));
 
-  // ── 3. SD Card ───────────────────────────────────────────────
-  Serial.print("[SD] Initialising...");
-  SPI.begin(SD_SCK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
-  if (SD.begin(SD_CS_PIN)) {
-    uint64_t cardMB = SD.cardSize() / (1024 * 1024);
-    uint64_t freeMB = (SD.totalBytes() - SD.usedBytes()) / (1024 * 1024);
-    Serial.printf(" OK — %llu MB total, %llu MB free\n", cardMB, freeMB);
-    sdReady = true;
-    sd_open_new_file();
-  } else {
-    Serial.println(" FAILED — check SD card is inserted");
-    Serial.println("[SD] Continuing without SD — PSRAM only");
-    sdReady = false;
-  }
-
-  // ── 4. WiFi ──────────────────────────────────────────────────
-  Serial.printf("[WiFi] Connecting to '%s'", WIFI_SSID);
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis()-t0 < 15000) {
-    delay(400); Serial.print(".");
-  }
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("\n[WiFi] IP: %s\n", WiFi.localIP().toString().c_str());
-  } else {
-    Serial.println("\n[WiFi] Failed — will retry in background");
-  }
+  while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print("."); }
+  Serial.printf("\n[WiFi] Connected IP: %s\n", WiFi.localIP().toString().c_str());
 
-  // ── 5. WebSocket CLIENT → server ─────────────────────────────
-  wsClient.begin(SERVER_IP, SERVER_WS_PORT, "/");
   wsClient.onEvent(ws_event);
-  wsClient.setReconnectInterval(WS_RETRY_MS);
-  Serial.printf("[WS] Connecting to ws://%s:%d\n", SERVER_IP, SERVER_WS_PORT);
-
-  // ── 6. I2S mic ───────────────────────────────────────────────
+  espsr_init();
   i2s_init();
+  cameraReady = camera_init();
 
-  // ── 7. Tasks ─────────────────────────────────────────────────
-  // Core 1: audio capture (highest priority — never misses a sample)
-  xTaskCreatePinnedToCore(task_audio_capture, "AudioCapture", 8192, NULL, 5, NULL, 1);
+  xTaskCreatePinnedToCore(task_afe_feed,       "AFEFeed",       8192, NULL, 5, NULL, 1);
+  xTaskCreatePinnedToCore(task_wakenet,        "WakeNet",       8192, NULL, 4, NULL, 1);
+  xTaskCreatePinnedToCore(task_capture_upload, "CaptureUpload", 8192, NULL, 3, NULL, 1);
+  xTaskCreatePinnedToCore(task_ws_sender,      "WSSender",      8192, NULL, 3, NULL, 0);
+  xTaskCreatePinnedToCore(task_wifi_watch,     "WiFiWatch",     4096, NULL, 1, NULL, 0);
 
-  // Core 0: WebSocket sender + WiFi watch + SD flush + LED
-  xTaskCreatePinnedToCore(task_ws_sender,  "WSSender",   8192, NULL, 3, NULL, 0);
-  xTaskCreatePinnedToCore(task_wifi_watch, "WiFiWatch",  4096, NULL, 1, NULL, 0);
-  xTaskCreatePinnedToCore(task_sd_flush,   "SDFlush",    4096, NULL, 1, NULL, 0);
-  xTaskCreatePinnedToCore(task_led,        "LED",        2048, NULL, 1, NULL, 0);
-
-  Serial.println("\n[BOOT] All tasks running");
-  Serial.printf("[BOOT] Server: ws://%s:%d\n", SERVER_IP, SERVER_WS_PORT);
-  Serial.println("[BOOT] LED: fast blink=no WiFi | slow=no server | solid=streaming");
-  Serial.println("[BOOT] BOOT button: roll over to new SD file");
+  Serial.println("\n[BOOT] Stream-Only Mode Active!");
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  LOOP — minimal, tasks do all the work
-// ═══════════════════════════════════════════════════════════════
 void loop() {
-  static uint32_t lastPrint = 0;
-  if (millis() - lastPrint > 30000) {
-    lastPrint = millis();
-    Serial.printf("[Alive] WiFi:%s | WS:%s | SD:%s (%.1fMB) | "
-                  "Audio:%.0fs | Ring:%.0fs\n",
-      WiFi.status()==WL_CONNECTED ? "OK" : "DOWN",
-      wsConnected ? "LIVE" : "OFF",
-      sdReady ? sdFilename : "none",
-      sdBytesWritten / 1048576.0f,
-      audioBytes / (float)(SAMPLE_RATE * 2),
-      ring_seconds());
+  // Clear Wi-Fi credentials (Hold BOOT for 5s)
+  if (digitalRead(0) == LOW) {
+    uint32_t t = millis();
+    while(digitalRead(0) == LOW) {
+      if (millis() - t > BOOT_HOLD_RESET_MS) {
+        Preferences prefs; prefs.begin(NVS_NAMESPACE, false); prefs.clear(); prefs.end();
+        ESP.restart();
+      }
+      delay(10);
+    }
   }
-  delay(500);
+
+  // Serial Testing Triggers
+  if (Serial.available()) {
+    char cmd = Serial.read();
+    if (cmd == 'p') {
+      CaptureJob_t job = { TRIG_MANUAL, "serial_p" };
+      xQueueSend(captureQ, &job, 0);
+      Serial.println("[Trigger] Manual Serial Capture!");
+    }
+  }
+  delay(100);
 }

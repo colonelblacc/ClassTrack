@@ -154,6 +154,7 @@ class GeminiService:
             response = self._model.generate_content(
                 prompt,
                 generation_config={
+                    "response_mime_type": "application/json", # 🔥 Forces native JSON output
                     "max_output_tokens": GEMINI_MAX_TOKENS,
                     "temperature":       0.2,   # low temp = factual, consistent
                     "top_p":             0.8,
@@ -164,15 +165,8 @@ class GeminiService:
             if DEBUG_GEMINI:
                 print(f"[Gemini] Response in {elapsed:.0f}ms")
 
-            # Parse JSON from response
+            # Parse pure JSON from response
             raw = response.text.strip()
-            # Strip markdown code fences if present
-            if raw.startswith("```"):
-                raw = raw.split("```")[1]
-                if raw.startswith("json"):
-                    raw = raw[4:]
-            raw = raw.strip()
-
             data  = json.loads(raw)
             notes = LectureNotes(**{k: data.get(k, v)
                                    for k, v in LectureNotes.__dataclass_fields__.items()
@@ -186,6 +180,9 @@ class GeminiService:
                 key_points = notes.key_points,
                 exam_items = notes.exam_items,
             )
+            
+            # Note: The worker already called session.add_summary(chunk) in my previous misdirection,
+            # but since we fixed that, we keep the add_summary call here where it belongs!
             session.add_summary(chunk)
 
             if DEBUG_GEMINI:
@@ -238,12 +235,13 @@ class GeminiService:
         if len(transcript.strip()) < 100:
             return None
 
+        # 🔥 Fix: Removed [:8000] truncation to allow full 1M token context window
         prompt = f"""You are an expert academic note-taker. 
 Generate COMPREHENSIVE final Cornell Notes for this complete lecture.
 
 FULL TRANSCRIPT:
 ---
-{transcript[:8000]}  
+{transcript}  
 ---
 
 TEACHER SIGNALS (all detected during lecture):
@@ -267,13 +265,14 @@ Generate complete final notes. Respond ONLY with valid JSON matching this schema
         try:
             response = self._model.generate_content(
                 prompt,
-                generation_config={"max_output_tokens": 4096, "temperature": 0.1}
+                generation_config={
+                    "response_mime_type": "application/json", # 🔥 Forces native JSON output
+                    "max_output_tokens": 8192,
+                    "temperature": 0.1
+                }
             )
             raw  = response.text.strip()
-            if raw.startswith("```"):
-                raw = raw.split("```")[1]
-                if raw.startswith("json"): raw = raw[4:]
-            data = json.loads(raw.strip())
+            data = json.loads(raw)
             return LectureNotes(**{k: data.get(k, v)
                                   for k, v in LectureNotes.__dataclass_fields__.items()
                                   if k in data})
